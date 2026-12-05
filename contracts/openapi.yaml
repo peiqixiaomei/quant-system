@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     量化系统对外 API 契约（B5 维护）。研究信号一律标注不可执行。
 
@@ -27,8 +27,22 @@ info:
     本版把 v0.5 的 paths/schema 并入 v0.6 现状，v0.6 的 `/reports` 与 schema 保持不变；
     响应结构与 `backend/app/` 的实际返回逐字段对齐（来源见各 schema 的 description）。
     凡后端未返回的字段，本契约不声明。版本号接续最新为 0.8.0。
+
+    v0.9 新增收盘后批量调度与 RBAC：
+    - `/batch/runs`（GET，查询 `batch_run` 运行记录）与 `/batch/run`（POST，admin only，
+      触发 signal → alert → report 串行批量；已成功步骤安全跳过，`force=true` 强制重跑并留痕）。
+    - 新增 `batch_run` 表（`contracts/db-schema.sql`），幂等键 `(trade_date, kind)`。
+    - 全局 bearer token RBAC：`admin` / `viewer` 两个角色。按 HTTP 方法判定读写：
+      `GET`/`HEAD`/`OPTIONS` 为读，其余一律为写；viewer 写操作返回 403，未带/无效 token
+      返回 401。**认证默认关闭**：未配置任何 token 时不校验，行为与 v0.8 完全一致。
+      开关：环境变量 `QUANT_AUTH_TOKENS`（`role:token` 逗号列表或 JSON）或
+      `QUANT_AUTH_ADMIN_TOKEN` / `QUANT_AUTH_VIEWER_TOKEN`。token 不写日志、不回显。
+    - 版本号接续：0.8.0 已由 #17 发布，本版只往前递增为 0.9.0，历史 paths 不重排。
 servers:
   - url: http://127.0.0.1:8000
+
+security:
+  - bearerAuth: []
 
 paths:
   /health:
@@ -274,7 +288,67 @@ paths:
         '422': { description: date 格式非法 }
         '503': { description: 行情库无可用数据，无法估值 }
 
+  # ---- v0.9 新增：收盘后批量调度
+  /batch/runs:
+    get:
+      summary: 批量运行记录（batch_run）
+      description: |
+        读取业务库 `batch_run`，按 `trade_date` 倒序、同日按 signal → alert → report。
+        库/表不存在时返回 `count=0` 与空数组，不是错误。只读，不需要 admin。
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: trade_date, in: query, schema: { type: string, format: date } }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [signal, alert, report] }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000 } }
+      responses:
+        '200':
+          description: 运行记录列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchRunList' }
+        '401': { description: 认证开启且未带/无效 token }
+        '422': { description: trade_date 或 kind 非法 }
+
+  /batch/run:
+    post:
+      summary: 触发收盘后批量（signal → alert → report，admin only）
+      description: |
+        串行执行三步，前一步失败即停止。幂等：同一 `(trade_date, kind)` 已 success 时
+        直接跳过（`status=skipped`），不重复写预警/报告；`force=true` 强制重跑并记
+        `forced=true`、`attempt+1`。任一步 failed 时响应 `ok=false`。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BatchRunRequest' }
+      responses:
+        '200':
+          description: 逐步执行结果（成功或失败都返回 200，`ok` 标识整体结果）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchRunResult' }
+        '401': { description: 认证开启且未带/无效 token }
+        '403': { description: 认证开启且 token 为 viewer（写操作需要 admin） }
+        '422': { description: trade_date 非法 }
+        '503': { description: canonical 行情库不存在 }
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        简单 bearer token，不接外部 IdP。角色由服务端 token 映射决定：
+        - `admin`：读写全通；
+        - `viewer`：仅读（GET/HEAD/OPTIONS），写操作 403。
+        认证开关：未配置 `QUANT_AUTH_TOKENS` / `QUANT_AUTH_ADMIN_TOKEN` /
+        `QUANT_AUTH_VIEWER_TOKEN` 时**认证关闭**，本 scheme 视为不校验，
+        行为与 v0.8 一致。token 不写日志、不回显；401 响应不含任何有效 token 片段。
   schemas:
     Health:
       type: object
@@ -805,3 +879,70 @@ components:
           type: array
           items: { type: string }
           description: 缺收盘价的持仓代码；这些持仓按成本估值
+
+    # ---- v0.9 新增 schema（只追加）
+    BatchRunRequest:
+      type: object
+      required: [trade_date]
+      properties:
+        trade_date: { type: string, format: date, description: 目标交易日 }
+        force:
+          type: boolean
+          default: false
+          description: 强制重跑已成功步骤；留痕 forced=true 且 attempt+1
+
+    BatchRun:
+      type: object
+      description: |
+        `batch_run` 表一行（backend/jobs/store.py）。同一 `(trade_date, kind)` 只有一行：
+        `status=success` 且未 force 时后续运行直接跳过；重试只递增 `attempt`，
+        `error` 保留最后一次失败原因，成功后清空。
+      required:
+        [run_id, kind, trade_date, status, started_at, finished_at, error,
+         attempt, forced, skip_count, detail, updated_at]
+      properties:
+        run_id: { type: string }
+        kind: { type: string, enum: [signal, alert, report] }
+        trade_date: { type: string, format: date }
+        status: { type: string, enum: [running, success, failed, skipped] }
+        started_at: { type: string, description: 本次尝试开始时刻（UTC） }
+        finished_at: { type: string, nullable: true, description: running 时为 null }
+        error: { type: string, nullable: true, description: 最后一次失败原因；成功后为 null }
+        attempt: { type: integer, minimum: 1, description: 尝试次数，首次 1，重试 +1 }
+        forced: { type: boolean, description: 本次是否 --force 强制重跑 }
+        skip_count: { type: integer, minimum: 0, description: 已成功而安全跳过的累计次数 }
+        detail:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 步骤摘要（信号条数/预警条数/报告类型等）
+        updated_at: { type: string }
+
+    BatchRunList:
+      type: object
+      required: [count, runs]
+      properties:
+        count: { type: integer }
+        runs:
+          type: array
+          items: { $ref: '#/components/schemas/BatchRun' }
+
+    BatchStepOutcome:
+      type: object
+      required: [kind, status, attempt, detail, error]
+      properties:
+        kind: { type: string, enum: [signal, alert, report] }
+        status: { type: string, enum: [success, skipped, failed] }
+        attempt: { type: integer, minimum: 1 }
+        detail: { type: object, nullable: true, additionalProperties: true }
+        error: { type: string, nullable: true }
+
+    BatchRunResult:
+      type: object
+      required: [trade_date, ok, steps]
+      properties:
+        trade_date: { type: string, format: date }
+        ok: { type: boolean, description: false 表示任一步 failed }
+        steps:
+          type: array
+          items: { $ref: '#/components/schemas/BatchStepOutcome' }

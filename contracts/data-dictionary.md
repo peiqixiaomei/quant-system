@@ -58,6 +58,28 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 - 复权因子口径统一（前复权），切换口径需升 version。
 - 停牌日不参与涨跌幅统计。
 
+## 调度（业务库 · v0.9 新增）
+### batch_run（收盘后批量运行记录）
+
+| 字段 | 类型 | 说明 | 备注 |
+| --- | --- | --- | --- |
+| run_id | TEXT | 运行 id | 主键；同一 (trade_date, kind) 重试时保持不变 |
+| kind | TEXT | 步骤 | `signal` / `alert` / `report`，按此顺序串行 |
+| trade_date | DATE | 目标交易日 | 与 `UNIQUE(trade_date, kind)` 组成幂等键 |
+| status | TEXT | 当前状态 | `running` / `success` / `failed` / `skipped` |
+| started_at | TIMESTAMP | 本次尝试开始时刻（UTC） | 重试时刷新 |
+| finished_at | TIMESTAMP | 本次尝试结束时刻（UTC） | running 时为 NULL |
+| error | TEXT | 最后一次失败原因 | 成功后清空；失败必须非空 |
+| attempt | INTEGER | 尝试次数 | 首次 1，每次重试 +1 |
+| forced | BOOLEAN | 本次是否 `--force` 强制重跑 | 已成功再跑必须留痕 |
+| skip_count | INTEGER | 因已成功而安全跳过的累计次数 | 不改写 success 记录 |
+| detail_json | TEXT | 步骤摘要（信号条数/预警条数/报告类型等） | 自由 JSON |
+| updated_at | TIMESTAMP | 最后一次状态变更 | |
+
+口径：同一交易日同一 `kind` 只有一行；`success` 且未 `--force` 时后续运行直接跳过，
+不再写预警/报告，业务表行数不变。重试只重跑 `failed` 的步骤，前序 `success` 不动。
+调度元数据落在业务库（`QUANT_BUSINESS_DB`，默认 `data/paper.db`），与 `paper_*` 同库。
+
 ## 数据源与更新
 | 数据集 | 主源 | 校验源 | 频率 |
 | --- | --- | --- | --- |
@@ -89,6 +111,12 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G13 | ~~`paper_order` 只有一列 `trade_date`，成交后原地改写，委托日丢失~~ **v0.8 已修复日期部分** | `order_date` 保存决策日、`fill_date` 保存成交日；旧库由 `paper.migrations.migrate_order_dates` 迁移。`price`/`qty` 仍按 pending=委托值、filled=成交值使用 | 日期可回答「委托日到成交日隔几天」；委托价/成交量与费用仍未单独保留（需 `fill_price/fill_qty/fee`，另案） |
 
 ## 版本变更
+
+### v0.9（2026-12-06）
+- 新增 `batch_run` 表（收盘后批量调度：signal → alert → report），
+  幂等键 `(trade_date, kind)`；`attempt` 记录重试次数，`forced` 记录强制重跑，
+  `skip_count` 记录安全跳过次数。表落在业务库，DDL 见 `contracts/db-schema.sql`。
+- 不改变既有行情/业务表字段与口径，向后兼容。
 
 ### v0.8（2026-12-06）
 - 并入 v0.5 的 `paper_order` 日期拆分：`order_date DATE`（决策日，永不改写）+

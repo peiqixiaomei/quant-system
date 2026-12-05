@@ -3,6 +3,33 @@
 契约目录（openapi.yaml / db-schema.sql / data-dictionary.md / events.md /
 signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md「版本变更」。
 
+## v0.9（2026-12-06，收盘后批量调度 + RBAC）
+
+- `openapi.yaml` 升 `0.9.0`：**只追加** `/batch/runs`（GET）、`/batch/run`（POST）
+  两段 paths，以及 `BatchRunRequest` / `BatchRun` / `BatchRunList` /
+  `BatchStepOutcome` / `BatchRunResult` 五个 schema；v0.4–v0.8 已有 paths/schema 不重排。
+- 新增 `components.securitySchemes.bearerAuth`（HTTP bearer）与全局 `security`，
+  新增路由显式声明 `security`；401/403 写进 `/batch/run` 响应。
+- 新增路由：
+  - `GET /batch/runs`：查询 `batch_run` 运行记录，可按 `trade_date` / `kind` 过滤，
+    库/表不存在返回 `count=0`（不是错误）。
+  - `POST /batch/run`：触发 signal → alert → report 串行批量，**admin only**。
+    已成功步骤安全跳过（`status=skipped`），`force=true` 强制重跑并留痕。
+- 新增 `batch_run` 表（`db-schema.sql` + 数据字典）：字段
+  `run_id, kind, trade_date, status, started_at, finished_at, error, attempt,
+  forced, skip_count, detail_json, updated_at`，幂等键 `UNIQUE(trade_date, kind)`。
+  表落在业务库（`QUANT_BUSINESS_DB`，默认 `data/paper.db`），与 `paper_*` 同库。
+- RBAC 语义：`admin` 读写全通；`viewer` 只能读（`GET`/`HEAD`/`OPTIONS`），
+  任何其他方法返回 403；未带/无效 token 返回 401。认证由环境变量
+  `QUANT_AUTH_TOKENS` / `QUANT_AUTH_ADMIN_TOKEN` / `QUANT_AUTH_VIEWER_TOKEN` 控制，
+  **默认关闭**：未配置 token 时不校验，行为与 v0.8 完全一致。token 不写日志、不回显。
+- 触发方式：默认外部 CLI `python -m backend.jobs.run_daily --trade-date YYYY-MM-DD`
+  （退出码 0 全成功/安全跳过，1 任一步失败，2 参数错误）；`--in-process` 可选启用
+  APScheduler，默认关闭且 import 不起线程。
+- deploy：`close-pipeline.ps1` 保持原样；`install-schedule.ps1` 新增
+  `QuantSystem-DailyBatch`，排在 close-pipeline 之后，重复由 `batch_run` 幂等兜住。
+- 版本号说明：0.8.0 已由 #17 发布，按「不重排历史、只往前递增」接续为 **0.9.0**。
+
 ## v0.8（2026-12-06，并入 B5 后端接口补齐）
 
 - 本版把 v0.5 的全部内容并入 master 现状（v0.6/v0.7 已合入）：`/paper/accounts/{id}/pnl`、

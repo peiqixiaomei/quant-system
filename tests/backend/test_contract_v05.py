@@ -10,10 +10,10 @@ SPEC = yaml.safe_load((ROOT / "contracts" / "openapi.yaml").read_text(encoding="
 
 
 def test_version_and_changelog() -> None:
-    # v0.5 是分支内草稿，rebase 到 master 后随 v0.8.0 发布
-    assert SPEC["info"]["version"] == "0.8.0"
+    # v0.5 随 v0.8.0 发布；v0.9.0 为收盘后批量调度 + RBAC（只往前递增）
+    assert SPEC["info"]["version"] == "0.9.0"
     changelog = (ROOT / "contracts" / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "v0.8" in changelog and "v0.5" in changelog
+    assert "v0.9" in changelog and "v0.8" in changelog and "v0.5" in changelog
     assert "/paper/accounts/{id}/pnl" in changelog
     assert "limit" in changelog and "offset" in changelog
     assert changelog.count("## v0.5") == 1

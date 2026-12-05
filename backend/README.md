@@ -7,6 +7,9 @@
 `GET /backtest/runs/{runId}`、`GET /alerts`。
 契约：`contracts/openapi.yaml`；表结构：`contracts/db-schema.sql`。
 
+v0.9 新增：`GET /batch/runs`、`POST /batch/run`（admin only）与全局 bearer token
+RBAC（`admin` / `viewer`）。认证默认关闭，详见下文「收盘后批量调度」与「认证 / RBAC」。
+
 ## 结构
 
 ```
@@ -162,6 +165,60 @@ $env:QUANT_AUX_DB="D:/codefile/Codex/ai-hub/backend/data/app-market.db"  # 可�
 
 **契约待补**：`contracts/openapi.yaml` 目前只定义 `buckets`，上述四字段为 v0.4 待补，
 本次实现先行，不改 `contracts/**`。
+
+## 收盘后批量调度（v0.9）
+
+调度在系统内可跑，不依赖 Orca 自动化。默认走外部 CLI（简单、可观测、不引入常驻线程）：
+
+```powershell
+python -m backend.jobs.run_daily --trade-date 2026-12-04
+python -m backend.jobs.run_daily --trade-date 2026-12-04 --dry-run
+python -m backend.jobs.run_daily --trade-date 2026-12-04 --force
+```
+
+按 **signal → alert → report** 串行执行，前一步失败时后续步骤不跑。复用现有实现：
+
+- 信号：`backend/app/signals_api.run_signal`（与 `POST /signals/{id}/run` 同源）。
+- 预警：`alerts.runner run`（`alert` 表主键去重；当日已有预警时安全跳过）。
+- 报告：`alerts.report_runner.build_and_store`（`report` 表主键
+  `(trade_date, report_type)`，同日重跑覆盖同一行）。
+
+幂等与重试落在业务库 `batch_run`（`UNIQUE(trade_date, kind)`）：
+
+- 同一 `trade_date` 连跑两次，第二步全部 `skipped`，预警/报告行数不变；
+- 失败记录 `attempt` 递增、`error` 非空；重试只重跑失败步骤；
+- `--force` 强制重跑并留痕（`forced=true`、`attempt+1`），不静默覆盖。
+
+退出码：`0` 全部成功或安全跳过；`1` 任一步失败；`2` 参数/配置错误。
+`--in-process` 是可选 APScheduler 路径（默认关闭，import 不起线程，需要可选依赖
+`apscheduler`），生产默认用外部 CLI + Windows Task Scheduler。
+
+相关环境变量：`QUANT_SOURCE_DB`（canonical，只读）、`QUANT_BUSINESS_DB`（`batch_run`
+与业务表）、`QUANT_ALERTS_DB`、`QUANT_REPORTS_DB`。
+
+## 认证 / RBAC（v0.9）
+
+全局依赖 `backend/app/auth.py`，按请求方法判定读写：`GET`/`HEAD`/`OPTIONS` 是读，
+其余一律是写，因此覆盖现有与将来的所有写路由，不需要逐路由手写。
+
+| 角色 | 读 | 写（POST/PUT/PATCH/DELETE，含 `/signals/{id}/run`、`/backtest/runs`、`PUT /risk/config`、`/batch/run`） |
+| --- | --- | --- |
+| `admin` | 200 | 200 |
+| `viewer` | 200 | **403** |
+
+认证开关（**默认关闭**，未配置任何 token 时与 v0.8 行为完全一致）：
+
+```powershell
+# 方式一：role:token 逗号列表
+$env:QUANT_AUTH_TOKENS="admin:<admin-token>,viewer:<viewer-token>"
+# 或 JSON：$env:QUANT_AUTH_TOKENS='{"admin":"...","viewer":"..."}'
+# 方式二：两个独立变量
+$env:QUANT_AUTH_ADMIN_TOKEN="<admin-token>"
+$env:QUANT_AUTH_VIEWER_TOKEN="<viewer-token>"
+```
+
+请求头 `Authorization: Bearer <token>`。未带/无效 token 返回 401，viewer 写操作返回
+403；token 只在请求头比较，不写日志、不回显，401 响应不含任何有效 token 片段。
 
 ## 自检
 

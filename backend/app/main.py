@@ -6,13 +6,15 @@ import os
 from contextlib import asynccontextmanager
 from datetime import date as Date
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from . import alerts_api
+from . import batch_api
 from . import business
 from . import db
 from . import reports_api
+from .auth import require_auth
 from .buckets import BUCKETS, histogram
 from . import risk_api
 from . import signals_api
@@ -29,8 +31,14 @@ async def lifespan(_app: FastAPI):
         db.close_all()
 
 
-app = FastAPI(title="Quant System API", version="0.8.0", lifespan=lifespan)
+app = FastAPI(
+    title="Quant System API",
+    version="0.9.0",
+    lifespan=lifespan,
+    dependencies=[Depends(require_auth)],
+)
 app.include_router(risk_api.router)
+app.include_router(batch_api.router)
 
 
 @app.get("/health")

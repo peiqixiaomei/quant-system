@@ -35,6 +35,7 @@ DEFAULT_DB = ROOT / "data" / "quant.db"
 CONTRACT_TABLES = frozenset({
     "stock_daily", "sector_daily", "fund_flow", "lhb_seat", "limit_up_pool",
     "signal_def", "backtest_run", "paper_account", "paper_order", "paper_position",
+    "batch_run",
 })
 
 # db-schema.sql 里声明了 PRIMARY KEY 的表 -> 用 UPSERT；其余用业务键先删后插。
