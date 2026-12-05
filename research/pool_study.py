@@ -338,9 +338,13 @@ def _limit_up_price(
     then this study must not inherit the error, because a limit price one tick
     low turns a real limit-up into a "fillable" entry.
     """
-    # ``engine.limits`` compares against a ``datetime.date``; a ``Timestamp``
-    # would fall through its ``isinstance`` check and be re-parsed, so hand it
-    # the plain date the engine expects.
+    # ``engine.limits`` compares the result against ``ST_REFORM_DATE``, a plain
+    # ``datetime.date``.  A ``Timestamp`` passes its ``isinstance(date)`` check
+    # and is returned unchanged, so the comparison becomes
+    # ``Timestamp < date`` -- which pandas refuses with a TypeError.  Passing a
+    # plain date here keeps the comparison in one type.  The fix belongs in
+    # ``engine/limits.py`` (``_as_date`` should return ``.date()``); this is
+    # call-site normalisation, not a limitation of the engine's signature.
     band = limit_band_pct(code, is_st, pd.Timestamp(trade_date).date())
     price = Decimal(str(pre_close)) * (1 + Decimal(str(band)) / 100)
     return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
