@@ -21,6 +21,11 @@
 - **T8 前端骨架**（B6）：Vue3 指挥台 + 行情/信号两屏，消费 T4/T5 API。
   - 依赖：T4
 
+> **M2 完成状态（2026-12-05，tag `m2-signals-backtest`）**：T5/T6/T7/T8 全部合入 master，另补 T9（canonical 归口库组装）与 T10（后端 `/signals`、`/signals/{id}/run`）。
+> - T7 结论：两信号在 2023-07~2026-12 walkforward 上全部跑输等权基准（longtou min_streak=3 H=5 年化 -44.59% vs 基准 +25.88%），与「一阳穿四线不成立」的原文档一致。**status 保持 draft，不升 backtested。**
+> - T7 用的是 T3 旧库（4,206,402 行 / 5,327 只，旧复权序列），报告已声明结论不具统计意义。**B-1 回填完成后必须用 canonical 库重跑。**
+> - 已知口径缺口（均已在 `contracts/data-dictionary.md` G1~G10 记录）：turnover 全 NULL、无 ST/行业映射 → yiyang 少两道排雷、longtou 的 `scope=sector` 降级为 `market`。
+
 ## M3 模拟盘（后续）
 - **T9 模拟账户账本**（B4）：委托/成交/持仓/P·L，共用 T6 撮合。
 - **T10 组合风控**（B4）：仓位/回撤/止损阈值 + 决策门。
