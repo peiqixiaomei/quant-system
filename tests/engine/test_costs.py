@@ -1,0 +1,69 @@
+"""成本敏感性：滑点/佣金档位、死亡成本判定、固定 seed 无关的确定性。"""
+
+from __future__ import annotations
+
+import pytest
+
+from engine import costs
+from engine.matcher import FeeModel
+
+
+def test_scale_fees_only_commission():
+    base = FeeModel()
+    doubled = costs.scale_fees(base, 2.0)
+    assert doubled.commission_bps == pytest.approx(base.commission_bps * 2)
+    assert doubled.min_commission == pytest.approx(base.min_commission * 2)
+    assert doubled.stamp_duty_bps == base.stamp_duty_bps
+    assert doubled.transfer_fee_bps == base.transfer_fee_bps
+
+
+def test_cost_scenarios_order_and_size():
+    rows = costs.cost_scenarios((0, 5, 10, 20), (1, 2))
+    assert len(rows) == 8
+    assert rows[0]["slippage_bps"] == 0
+    assert rows[0]["commission_multiplier"] == 1
+    assert rows[-1]["slippage_bps"] == 20
+    assert rows[-1]["commission_multiplier"] == 2
+
+
+def test_cost_sensitivity_detects_death_cost():
+    def run(matcher):
+        # 0bps +10%，每 5bps 扣 4%，20bps 时为 -6%
+        return {"annual_return": 0.10 - matcher.slippage_bps * 0.008}
+
+    out = costs.cost_sensitivity(run)
+    assert out["base"] == pytest.approx(0.06)
+    assert out["death"] == {
+        "slippage_bps": 20.0,
+        "commission_multiplier": 1.0,
+    }
+    assert len(out["rows"]) == 8
+
+
+def test_cost_sensitivity_no_death_when_always_positive():
+    def run(matcher):
+        return {"annual_return": 0.5}
+
+    out = costs.cost_sensitivity(run)
+    assert out["death"] is None
+
+
+def test_cost_sensitivity_doubled_commission_lowers_metric():
+    def run(matcher):
+        return {"annual_return": 0.20 - matcher.fees.commission_bps / 1000}
+
+    out = costs.cost_sensitivity(run)
+    one = next(r for r in out["rows"] if r["slippage_bps"] == 5 and r["commission_multiplier"] == 1)
+    two = next(r for r in out["rows"] if r["slippage_bps"] == 5 and r["commission_multiplier"] == 2)
+    assert two["metric"] < one["metric"]
+
+
+def test_cost_sensitivity_records_error():
+    def run(matcher):
+        if matcher.slippage_bps == 10:
+            raise RuntimeError("boom")
+        return {"annual_return": 0.1}
+
+    out = costs.cost_sensitivity(run)
+    assert any(r["error"] for r in out["rows"])
+    assert out["base"] == pytest.approx(0.1)
