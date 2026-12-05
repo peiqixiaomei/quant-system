@@ -5,12 +5,14 @@ param(
     [ValidateSet("install", "uninstall", "show")]
     [string]$Action = "install",
     [string]$Time = "",
+    [string]$BatchTime = "",
     [string]$CanonicalDb = "",
     [string]$BusinessDb = "",
     [string]$RunDir = "",
     [string]$LogDir = "",
     [string]$BackupRoot = "",
     [switch]$BackupOnly,
+    [switch]$NoSchedule,
     [switch]$DryRun
 )
 
@@ -19,6 +21,7 @@ $ErrorActionPreference = "Stop"
 
 $taskFolder = "\QuantSystem\"
 $closeTask = "QuantSystem-ClosePipeline"
+$batchTask = "QuantSystem-DailyBatch"
 $backupTask = "QuantSystem-Backup"
 $powershell = Get-PowerShellExe
 $repo = Get-RepoRoot
@@ -34,6 +37,16 @@ try {
     $timeValue = [datetime]::ParseExact($Time, "HH:mm", $null)
 } catch {
     Write-Host "invalid -Time '$Time' (expected HH:mm)" -ForegroundColor Red
+    exit 2
+}
+if (-not $BatchTime) {
+    # 默认排在 close-pipeline（默认 15:30）之后，给采集/预警留出余量。
+    $BatchTime = Get-ConfigValue "QUANT_BATCH_TIME" "16:30"
+}
+try {
+    $batchTimeValue = [datetime]::ParseExact($BatchTime, "HH:mm", $null)
+} catch {
+    Write-Host "invalid -BatchTime '$BatchTime' (expected HH:mm)" -ForegroundColor Red
     exit 2
 }
 
@@ -57,7 +70,7 @@ function Get-ExistingTask {
 
 if ($Action -eq "show") {
     $rows = @()
-    foreach ($name in @($closeTask, $backupTask)) {
+    foreach ($name in @($closeTask, $batchTask, $backupTask)) {
         $task = Get-ExistingTask -Name $name
         if ($task) {
             $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath $taskFolder
@@ -83,7 +96,7 @@ if ($Action -eq "show") {
 }
 
 if ($Action -eq "uninstall") {
-    foreach ($name in @($closeTask, $backupTask)) {
+    foreach ($name in @($closeTask, $batchTask, $backupTask)) {
         if (Get-ExistingTask -Name $name) {
             Unregister-ScheduledTask -TaskName $name -TaskPath $taskFolder -Confirm:$false
             Write-Host "removed $name"
@@ -98,21 +111,33 @@ if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
 }
 
 $closeScript = Join-Path $PSScriptRoot "close-pipeline.ps1"
+$batchScript = Join-Path $PSScriptRoot "daily-batch.ps1"
 $backupScript = Join-Path $PSScriptRoot "backup.ps1"
 $commonArgs = @("-CanonicalDb", $CanonicalDb)
 if ($RunDir) { $commonArgs += @("-RunDir", $RunDir) }
 if ($LogDir) { $commonArgs += @("-LogDir", $LogDir) }
 $closeArgs = @($commonArgs)
 if ($DryRun) { $closeArgs += "-DryRun" }
+$batchArgs = @($commonArgs)
+if ($BusinessDb) { $batchArgs += @("-BusinessDb", $BusinessDb) }
+$batchAlertsDb = Get-ConfigValue "QUANT_ALERTS_DB" (Join-Path (Get-RunDir) "alerts.sqlite")
+$batchReportsDb = Get-ConfigValue "QUANT_REPORTS_DB" (Join-Path (Get-RunDir) "reports.sqlite")
+$batchArgs += @("-AlertsDb", $batchAlertsDb, "-ReportsDb", $batchReportsDb)
+if ($DryRun) { $batchArgs += "-DryRun" }
 $backupArgs = @($commonArgs) + @("-BusinessDb", $BusinessDb, "-BackupRoot", $BackupRoot)
 $actions = @()
 $triggers = @()
 $names = @()
 
-if (-not $BackupOnly) {
+if (-not $BackupOnly -and -not $NoSchedule) {
     $actions += New-TaskAction -Script $closeScript -Arguments $closeArgs
     $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $timeValue
     $names += $closeTask
+}
+if (-not $NoSchedule) {
+    $actions += New-TaskAction -Script $batchScript -Arguments $batchArgs
+    $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $batchTimeValue
+    $names += $batchTask
 }
 $backupTime = Get-ConfigValue "QUANT_BACKUP_TIME" "16:00"
 $backupAt = [datetime]::ParseExact($backupTime, "HH:mm", $null)
@@ -135,6 +160,12 @@ try {
     Write-Host "failed to register scheduled task: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-Write-Host "close task runs weekdays at $Time (Asia/Shanghai); backup daily at $backupTime"
+if ($NoSchedule) {
+    Write-Host "collection tasks skipped (-NoSchedule); backup daily at $backupTime"
+} elseif ($BackupOnly) {
+    Write-Host "backup only; backup daily at $backupTime"
+} else {
+    Write-Host "close task runs weekdays at $Time; daily batch at $BatchTime (after close); backup daily at $backupTime (Asia/Shanghai)"
+}
 Write-Host "canonical=$CanonicalDb business=$BusinessDb backup_root=$BackupRoot"
 exit 0

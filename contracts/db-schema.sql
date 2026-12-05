@@ -101,3 +101,25 @@ CREATE TABLE IF NOT EXISTS paper_position (
   account_id TEXT, code TEXT, qty INTEGER, avg_cost REAL,
   PRIMARY KEY (account_id, code)
 );
+
+-- ===== 收盘后批量调度（v0.9 新增）=====
+-- 一步一行：同一 (trade_date, kind) 只有一条当前状态记录；重试原地递增 attempt，
+-- 已成功再跑（--force）留 forced=true，安全跳过只累加 skip_count。
+-- kind: signal | alert | report；status: running | success | failed | skipped。
+CREATE TABLE IF NOT EXISTS batch_run (
+  run_id      TEXT    PRIMARY KEY,
+  kind        TEXT    NOT NULL,
+  trade_date  DATE    NOT NULL,
+  status      TEXT    NOT NULL,
+  started_at  TIMESTAMP NOT NULL,
+  finished_at TIMESTAMP,
+  error       TEXT,
+  attempt     INTEGER NOT NULL DEFAULT 1,
+  forced      BOOLEAN NOT NULL DEFAULT FALSE,
+  skip_count  INTEGER NOT NULL DEFAULT 0,
+  detail_json TEXT,
+  updated_at  TIMESTAMP NOT NULL,
+  UNIQUE (trade_date, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_batch_run_date ON batch_run(trade_date);
+CREATE INDEX IF NOT EXISTS idx_batch_run_status ON batch_run(status);

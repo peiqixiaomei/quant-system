@@ -65,6 +65,7 @@
 | `QUANT_LOG_DIR` | `<run>/logs` | 日志目录 |
 | `QUANT_BACKUP_DIR` | `C:/Users/qiaozhilaoge/orca/quant-data/backups` | 备份根目录 |
 | `QUANT_CLOSE_TIME` | `15:30` | 工作日收盘任务时间（Asia/Shanghai） |
+| `QUANT_BATCH_TIME` | `16:30` | 工作日批量任务时间（排在 close-pipeline 之后） |
 | `QUANT_BACKUP_TIME` | `16:00` | 每日备份时间 |
 | `QUANT_CLOSE_DATASETS` | 五张行情表 | 收盘任务数据集，逗号分隔 |
 | `QUANT_CLOSE_SOURCE` | `akshare` | 收盘采集源；默认不触发 Baostock 长任务 |
@@ -223,6 +224,36 @@ Set-Location <目标部署目录>
 同名任务，卸载则会让原部署失去调度。识别与恢复见上文
 「计划任务全局唯一：同一台机器只能有一个部署目录」。
 
+### 批量调度任务（QuantSystem-DailyBatch）
+
+`close-pipeline.ps1` 原样保留（采集 + 预警）。在其之后再排一个独立任务：
+
+```powershell
+.\deploy\install-schedule.ps1 -Action install
+```
+
+会安装三个任务：`QuantSystem-ClosePipeline`（工作日 `-Time`，默认 15:30）、
+`QuantSystem-DailyBatch`（工作日 `-BatchTime`，默认 16:30）与 `QuantSystem-Backup`（每日）。
+
+`QuantSystem-DailyBatch` 调用：
+
+```text
+python -m backend.jobs.run_daily --trade-date <当日>
+```
+
+串行执行 signal → alert → report；退出码原样透传（0 全成功/安全跳过，1 任一步失败，
+2 参数/库错误）。与 close-pipeline 的预警重复由 `batch_run` 幂等兜住：同日已成功步骤
+直接跳过，预警/报告行数不变。
+
+演练（只打印计划，不落数）：
+
+```powershell
+.\deploy\daily-batch.ps1 -Date 2026-12-04 -DryRun
+.\deploy\install-schedule.ps1 -Action install -DryRun
+```
+
+`-NoSchedule` 只装备份任务（不装采集与批量），与 `start.ps1 -NoSchedule` 的语义一致。
+
 演练时不要真实抓数：用 `-DryRun` 只打印命令并执行 `--help`：
 
 ```powershell
@@ -273,6 +304,9 @@ Windows 任务计划程序的 `Weekly` 触发器本身不识别交易所节假�
 | | 2 | 重启预算耗尽，后端已停止待人工处理 |
 | `close-pipeline.ps1` | 0 | 全部步骤成功或安全跳过 |
 | | 1 | 采集/预警步骤失败 |
+| | 2 | 日期/库配置错误 |
+| `daily-batch.ps1` | 0 | 批量全部成功或安全跳过 |
+| | 1 | 任一步失败（后续步骤未跑） |
 | | 2 | 日期/库配置错误 |
 | `backup.ps1` | 0 | 备份完成（业务库 skipped 不算失败） |
 | | 1 | 至少一个数据库备份失败 |
