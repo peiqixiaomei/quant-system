@@ -1,0 +1,215 @@
+{
+  "generated_at": "2026-12-05 13:30:15",
+  "trade_date": "2026-12-04",
+  "overall_ok": true,
+  "tables": [
+    {
+      "table": "stock_daily",
+      "rows": 5577,
+      "date_range": {
+        "min": "2026-12-04",
+        "max": "2026-12-04"
+      },
+      "distinct_dates": 1,
+      "null_rates": {
+        "code": 0.0,
+        "trade_date": 0.0,
+        "open": 0.0,
+        "high": 0.0,
+        "low": 0.0,
+        "close": 0.0,
+        "pre_close": 0.0,
+        "volume": 0.0,
+        "amount": 0.0,
+        "pct_chg": 0.0,
+        "turnover": 0.0642,
+        "adj_factor": 1.0,
+        "is_limit_up": 0.0,
+        "is_limit_down": 0.0,
+        "as_of": 0.0
+      },
+      "duplicate_keys": 0,
+      "primary_key": [
+        "code",
+        "trade_date"
+      ],
+      "as_of": {
+        "missing": 0,
+        "coverage": 1.0
+      },
+      "checks": {
+        "has_rows": true,
+        "as_of_complete": true,
+        "no_duplicate_pk": true,
+        "no_null:code": true,
+        "no_null:trade_date": true,
+        "no_null:close": true,
+        "no_null:pre_close": true,
+        "no_null:volume": true,
+        "no_null:pct_chg": true,
+        "no_null:as_of": true,
+        "limit_flag_consistent": true,
+        "no_zero_volume": true
+      },
+      "warnings": []
+    },
+    {
+      "table": "sector_daily",
+      "rows": 90,
+      "date_range": {
+        "min": "2026-12-04",
+        "max": "2026-12-04"
+      },
+      "distinct_dates": 1,
+      "null_rates": {
+        "sector_code": 0.0,
+        "sector_name": 0.0,
+        "trade_date": 0.0,
+        "pct_chg": 0.0,
+        "amount": 0.0,
+        "rank": 0.0,
+        "up_count": 0.0,
+        "down_count": 0.0,
+        "as_of": 0.0
+      },
+      "duplicate_keys": 0,
+      "primary_key": [
+        "sector_code",
+        "trade_date"
+      ],
+      "as_of": {
+        "missing": 0,
+        "coverage": 1.0
+      },
+      "checks": {
+        "has_rows": true,
+        "as_of_complete": true,
+        "no_duplicate_pk": true,
+        "no_null:sector_code": true,
+        "no_null:trade_date": true,
+        "no_null:pct_chg": true,
+        "no_null:as_of": true
+      },
+      "warnings": []
+    },
+    {
+      "table": "fund_flow",
+      "rows": 5220,
+      "date_range": {
+        "min": "2026-12-04",
+        "max": "2026-12-04"
+      },
+      "distinct_dates": 1,
+      "null_rates": {
+        "code": 0.0,
+        "trade_date": 0.0,
+        "main_net_inflow": 0.0,
+        "super_large": 1.0,
+        "large": 1.0,
+        "medium": 1.0,
+        "small": 1.0,
+        "as_of": 0.0
+      },
+      "duplicate_keys": 0,
+      "primary_key": [
+        "code",
+        "trade_date"
+      ],
+      "as_of": {
+        "missing": 0,
+        "coverage": 1.0
+      },
+      "checks": {
+        "has_rows": true,
+        "as_of_complete": true,
+        "no_duplicate_pk": true,
+        "no_null:code": true,
+        "no_null:trade_date": true,
+        "no_null:main_net_inflow": true,
+        "no_null:as_of": true
+      },
+      "warnings": [
+        "契约列 super_large 全为空（源未提供）",
+        "契约列 large 全为空（源未提供）",
+        "契约列 medium 全为空（源未提供）",
+        "契约列 small 全为空（源未提供）"
+      ]
+    },
+    {
+      "table": "lhb_seat",
+      "rows": 725,
+      "date_range": {
+        "min": "2026-12-04",
+        "max": "2026-12-04"
+      },
+      "distinct_dates": 1,
+      "null_rates": {
+        "code": 0.0,
+        "trade_date": 0.0,
+        "seat_name": 0.0,
+        "side": 0.0,
+        "buy_amount": 0.2414,
+        "sell_amount": 0.2428,
+        "as_of": 0.0
+      },
+      "duplicate_keys": 0,
+      "primary_key": [
+        "code",
+        "trade_date",
+        "seat_name",
+        "side"
+      ],
+      "as_of": {
+        "missing": 0,
+        "coverage": 1.0
+      },
+      "checks": {
+        "has_rows": true,
+        "as_of_complete": true,
+        "no_duplicate_pk": true,
+        "no_null:code": true,
+        "no_null:trade_date": true,
+        "no_null:seat_name": true,
+        "no_null:as_of": true
+      },
+      "warnings": []
+    },
+    {
+      "table": "limit_up_pool",
+      "rows": 121,
+      "date_range": {
+        "min": "2026-12-04",
+        "max": "2026-12-04"
+      },
+      "distinct_dates": 1,
+      "null_rates": {
+        "code": 0.0,
+        "trade_date": 0.0,
+        "limit_type": 0.0,
+        "board_count": 0.0,
+        "first_time": 0.4711,
+        "last_time": 0.2231,
+        "as_of": 0.0
+      },
+      "duplicate_keys": 0,
+      "primary_key": [
+        "code",
+        "trade_date"
+      ],
+      "as_of": {
+        "missing": 0,
+        "coverage": 1.0
+      },
+      "checks": {
+        "has_rows": true,
+        "as_of_complete": true,
+        "no_duplicate_pk": true,
+        "no_null:code": true,
+        "no_null:trade_date": true,
+        "no_null:limit_type": true,
+        "no_null:as_of": true
+      },
+      "warnings": []
+    }
+  ]
+}
