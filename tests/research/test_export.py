@@ -43,6 +43,27 @@ def _readonly_rows(path: Path) -> int:
         con.close()
 
 
+def _readonly_codes(path: Path) -> int:
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        return int(con.execute("SELECT COUNT(DISTINCT code) FROM stock_daily").fetchone()[0])
+    finally:
+        con.close()
+
+
+def _readonly_duplicates(path: Path) -> int:
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        return int(
+            con.execute(
+                "SELECT COUNT(*) FROM (SELECT code, trade_date FROM stock_daily "
+                "GROUP BY 1, 2 HAVING COUNT(*) > 1)"
+            ).fetchone()[0]
+        )
+    finally:
+        con.close()
+
+
 def test_export_includes_uncheckpointed_wal_rows(tmp_path: Path):
     src = tmp_path / "live.db"
     con = _live_wal_db(src, rows=500)
@@ -197,30 +218,87 @@ def test_export_succeeds_while_source_is_being_written(tmp_path: Path):
 
     thread = threading.Thread(target=writer, daemon=True)
     thread.start()
-    results: list[tuple[int, int, int, int]] = []
+    results: list[tuple[int, int, int, int, int, int]] = []
     try:
         for attempt in range(4):
             dst = tmp_path / f"snap-{attempt}.db"
             before = _readonly_rows(src)
             info = export_snapshot(src, dst)
             after = _readonly_rows(src)
-            dup = sqlite3.connect(f"file:{dst.as_posix()}?mode=ro", uri=True)
-            try:
-                dup_count = dup.execute(
-                    "SELECT COUNT(*) FROM (SELECT code, trade_date FROM stock_daily "
-                    "GROUP BY 1, 2 HAVING COUNT(*) > 1)"
-                ).fetchone()[0]
-            finally:
-                dup.close()
+            src_codes = _readonly_codes(src)
+            dup_count = _readonly_duplicates(dst)
             assert dup_count == 0
+            assert info.codes == src_codes
             assert before <= info.rows <= after
-            results.append((before, info.rows, after, dup_count))
+            results.append((before, info.rows, after, info.codes, src_codes, dup_count))
     finally:
         stop.set()
         thread.join(timeout=10)
         con.close()
     assert len(results) == 4
-    print("concurrent exports (before, dst_rows, after, dup_keys):", results)
+    print("same-pool exports (before, dst_rows, after, dst_codes, src_codes, dup):", results)
+
+
+def test_export_succeeds_while_source_gains_new_codes(tmp_path: Path):
+    src = tmp_path / "live.db"
+    con = sqlite3.connect(src, check_same_thread=False)
+    con.execute("PRAGMA journal_mode=wal")
+    con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute(
+        "CREATE TABLE stock_daily (code TEXT, trade_date TEXT, close REAL, volume REAL)"
+    )
+    con.executemany(
+        "INSERT INTO stock_daily VALUES (?, ?, ?, ?)",
+        [
+            (f"{code:06d}.SZ", f"2024-01-{day:02d}", 10.0, 1.0)
+            for code in range(200)
+            for day in range(1, 21)
+        ],
+    )
+    con.commit()
+    stop = threading.Event()
+    state = {"code": 200}
+
+    def grow_pool() -> None:
+        writer_con = sqlite3.connect(src, check_same_thread=False, timeout=30)
+        writer_con.execute("PRAGMA wal_autocheckpoint=0")
+        try:
+            while not stop.is_set():
+                code = state["code"]
+                state["code"] = code + 1
+                writer_con.executemany(
+                    "INSERT INTO stock_daily VALUES (?, ?, ?, ?)",
+                    [
+                        (f"{code:06d}.SZ", f"2024-01-{day:02d}", 10.0, 1.0)
+                        for day in range(1, 21)
+                    ],
+                )
+                writer_con.commit()
+        finally:
+            writer_con.close()
+
+    thread = threading.Thread(target=grow_pool, daemon=True)
+    thread.start()
+    results: list[tuple[int, int, int, int, int, int]] = []
+    try:
+        for attempt in range(4):
+            dst = tmp_path / f"grow-{attempt}.db"
+            before = _readonly_rows(src)
+            info = export_snapshot(src, dst)
+            after = _readonly_rows(src)
+            src_codes = _readonly_codes(src)
+            dup_count = _readonly_duplicates(dst)
+            assert dup_count == 0
+            assert info.codes <= src_codes
+            assert before <= info.rows <= after
+            results.append((before, info.rows, after, info.codes, src_codes, dup_count))
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+        con.close()
+    assert len(results) == 4
+    assert any(r[3] < r[4] for r in results)
+    print("growing-pool exports (before, dst_rows, after, dst_codes, src_codes, dup):", results)
 
 
 def test_run_requires_explicit_snapshot():

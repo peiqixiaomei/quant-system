@@ -141,8 +141,11 @@ def _verify_snapshot(
 
     * ``before <= dst.rows <= after`` (it contains a point-in-time state);
     * ``(code, trade_date)`` has no duplicate rows (no torn write);
-    * when ``src`` is given, code coverage and the date range match the
-      post-copy source: same ``codes``/``start``, and ``dst.end <= src.end``.
+    * when ``src`` is given, the snapshot is a *subset* of the post-copy
+      source: ``dst.codes <= src.codes``, ``dst.start >= src.start`` and
+      ``dst.end <= src.end``.  Backfill adds whole stocks, so a snapshot taken
+      mid-copy legitimately lacks the codes and dates written after its point
+      in time; only data the source no longer has is an error.
 
     Raises :class:`ValueError` with the observed counts otherwise.
     """
@@ -164,10 +167,10 @@ def _verify_snapshot(
             _, src_codes, src_start, src_end = _counts(src_con)
         finally:
             src_con.close()
-        if codes != src_codes:
-            problems.append(f"codes {codes} != source {src_codes}")
-        if start != src_start:
-            problems.append(f"start {start} != source {src_start}")
+        if codes > src_codes:
+            problems.append(f"codes {codes} > source {src_codes}")
+        if start < src_start:
+            problems.append(f"start {start} earlier than source {src_start}")
         if end > src_end:
             problems.append(f"end {end} later than source {src_end}")
     if problems:
