@@ -334,3 +334,190 @@ python -m ruff check deploy -> All checks passed
 ```
 
 运行态与备份均在 `.run-final/` / 仓库外，`git status --short` 不包含数据库、日志或备份。
+
+## 跟进复验（2026-12-06）
+
+针对 item 43 的三处残余复验：默认安装调度、计划任务真触发、日志轮转实测。
+环境：Windows 10，Windows PowerShell 5.1，Python 3.14.7，SQLite 3.50.4；
+仓库 `C:/Users/qiaozhilaoge/orca/workspaces/quant-system/deploy-ops-hardening`，
+基线 `origin/master` `8f28f61`。
+
+### 10.1 一键启动默认安装调度 / 幂等 / 停止语义
+
+命令（备用端口与独立 run dir）：
+
+```powershell
+$env:QUANT_RUN_DIR="$PWD\.run-start"
+$env:QUANT_LOG_DIR="$PWD\.run-start\logs"
+$env:QUANT_BACKEND_PORT="8021"
+$env:QUANT_FRONTEND_PORT="4181"
+$env:QUANT_DB="$PWD\.run-start\backend.duckdb"
+.\deploy\start.ps1 -SkipBuild -SkipWatchdog
+.\deploy\status.ps1
+```
+
+输出：
+
+```text
+2026-12-06 02:18:14 [INFO] start requested repo=...\deploy-ops-hardening run=...\.run-start
+installed QuantSystem-ClosePipeline
+installed QuantSystem-Backup
+close task runs weekdays at 15:30 (Asia/Shanghai); backup daily at 16:00
+2026-12-06 02:18:21 [INFO] scheduled tasks installed
+2026-12-06 02:18:21 [INFO] start complete backend=http://127.0.0.1:8021 frontend=http://127.0.0.1:4181
+
+COMPONENT  STATE    PID          PORT             DETAIL
+backend    running  45220        8021             status=ok backend=duckdb rows=8
+frontend   running  12916        4181             http://127.0.0.1:4181
+watchdog   stopped  -            -                health supervisor
+close task  : 2026-12-07 15:30
+backup task : 2026-12-06 16:00
+```
+
+本次用 `-SkipWatchdog` 只验证进程与调度，因此 `watchdog` 显示 stopped、`status.ps1` 退出码 1
+符合预期；完整三组件启动沿用原有基线证据。
+
+第二次启动（幂等，仍会刷新任务）：
+
+```text
+2026-12-06 02:18:25 [INFO] start requested repo=... run=...\.run-start
+2026-12-06 02:18:26 [INFO] already running backend_pid=45220 frontend_pid=12916 health=True
+installed QuantSystem-ClosePipeline
+installed QuantSystem-Backup
+2026-12-06 02:18:26 [INFO] scheduled tasks installed
+already running: backend=http://127.0.0.1:8021 frontend=http://127.0.0.1:4181
+START2_EXIT=0
+```
+
+`-InstallSchedule` 旧用法仍可用，并提示已 deprecated：
+
+```text
+2026-12-06 02:22:43 [WARN] -InstallSchedule is deprecated; scheduled tasks are installed by default
+2026-12-06 02:22:44 [INFO] scheduled tasks installed
+```
+
+`stop.ps1 -KeepSchedule` 保留任务：
+
+```text
+2026-12-06 02:18:28 [INFO] stop requested
+2026-12-06 02:18:29 [INFO] frontend exited gracefully
+2026-12-06 02:18:29 [INFO] backend exited gracefully
+2026-12-06 02:18:29 [INFO] scheduled tasks kept (-KeepSchedule)
+2026-12-06 02:18:29 [INFO] stop complete
+STOP_KEEP_EXIT=0
+```
+
+`-NoSchedule` 只起进程；随后默认 `stop.ps1` 卸载任务：
+
+```text
+2026-12-06 02:18:36 [INFO] schedule installation skipped (-NoSchedule)
+START_NOSCHED_EXIT=0
+removed QuantSystem-ClosePipeline
+removed QuantSystem-Backup
+STOP_EXIT=0
+```
+
+### 10.2 计划任务真触发（close dry-run + backup）
+
+安装任务（close 任务加 `-DryRun`；backup 为真实备份）：
+
+```powershell
+$env:QUANT_RUN_DIR="$PWD\.run-drill-final"
+$env:QUANT_LOG_DIR="$PWD\.run-drill-final\logs"
+.\deploy\install-schedule.ps1 -Action install -DryRun `
+  -CanonicalDb "C:/Users/qiaozhilaoge/orca/quant-data/quant.db" `
+  -BusinessDb "$PWD\.run-drill-final\paper-drill.db" `
+  -RunDir "$PWD\.run-drill-final" -LogDir "$PWD\.run-drill-final\logs"
+Start-ScheduledTask -TaskName QuantSystem-ClosePipeline -TaskPath "\QuantSystem\"
+```
+
+`Get-ScheduledTaskInfo`（轮询到 Ready 后再取一次；`LastRunTime` 记录的是任务启动时间，
+日志时间可能滞后数秒，两者不要求相同）：
+
+```text
+state=Ready last_run=2026-12-06 02:27:27 last_result=0
+```
+
+`close-pipeline.log` 本次关键行（PID 即计划任务拉起的 PowerShell 进程）：
+
+```text
+2026-12-06 02:27:37 [INFO] close pipeline start date=2026-12-06 dry_run=True datasets=stock_daily,limit_up_pool,fund_flow,sector_daily,lhb_seat source=akshare pid=44096 run=...\.run-drill-final
+2026-12-06 02:27:38 [INFO] close pipeline end failed=0
+```
+
+触发 backup 任务：
+
+```powershell
+Start-ScheduledTask -TaskName QuantSystem-Backup -TaskPath "\QuantSystem\"
+```
+
+备份任务 action 固化了 `-BackupRoot C:\Users\qiaozhilaoge\orca\quant-data\backups`
+（仓库外），不继承当前 shell 的 `QUANT_BACKUP_DIR`。
+
+```text
+state=Ready last_run=2026-12-06 02:27:27 last_result=0
+2026-12-06 02:27:48 [INFO] backup start root=C:\Users\qiaozhilaoge\orca\quant-data\backups canonical=C:/Users/qiaozhilaoge/orca/quant-data/quant.db business=...\.run-drill-final\paper-drill.db pid=30896 run=...\.run-drill-final
+2026-12-06 02:28:19 [INFO] canonical: ok size=965767168 sha256=111a4ae8728a8c36a176ff8bd9a9463bb7f1339148336b24445dbf7172a8735c elapsed=30.396s
+2026-12-06 02:28:19 [INFO] business: ok size=110592 sha256=332f0a2ebe4c3787f84472395f1ed8bec52a5a33d79641824d25c580a0ffeb0d elapsed=0.167s
+2026-12-06 02:28:19 [INFO] backup end code=0
+```
+
+新备份目录 `C:\Users\qiaozhilaoge\orca\quant-data\backups\20261206-022748`：
+
+```text
+Name             Length
+backup.log          732
+business.db      110592
+canonical.db  965767168
+manifest.json      3577
+
+canonical status=ok integrity=ok size=965767168 sha=111a4ae8728a8c36a176ff8bd9a9463bb7f1339148336b24445dbf7172a8735c
+business  status=ok integrity=ok size=110592 sha=332f0a2ebe4c3787f84472395f1ed8bec52a5a33d79641824d25c580a0ffeb0d
+stock_daily=2554760 fund_flow=3727190
+```
+
+演练后清理：
+
+```text
+removed QuantSystem-ClosePipeline
+removed QuantSystem-Backup
+UNINSTALL_EXIT=0
+```
+
+### 10.3 日志轮转实测
+
+临时目录 `.run-rotation2`，`QUANT_LOG_MAX_BYTES=10485760`、`QUANT_LOG_RETENTION_DAYS=14`。
+造 11,000,000 字节的 `rotation-test.log`、15 天前的 `old.log.20261101-000000`、
+1 天前的 `recent.log.20261205-000000` 后运行（`logs.ps1` 先清理过期文件，再轮转当前超限日志）。
+前后状态：
+
+```text
+BEFORE
+old.log.20261101-000000                 15 2026/11/21 2:17:48
+recent.log.20261205-000000              18 2026/12/5 2:17:48
+rotation-test.log                 11000000 2026/12/6 2:17:47
+rotation-test.log.20261206-021744 11000000 2026/12/6 2:17:44
+```
+
+命令与输出：
+
+```powershell
+$env:QUANT_RUN_DIR="$PWD\.run-rotation2"
+$env:QUANT_LOG_DIR="$PWD\.run-rotation2"
+$env:QUANT_LOG_MAX_BYTES="10485760"
+$env:QUANT_LOG_RETENTION_DAYS="14"
+.\deploy\logs.ps1
+```
+
+```text
+rotated rotation-test.log size=11000000 -> rotation-test.log.20261206-021748 size=11000000
+removed old.log.20261101-000000 last_write=2026-11-21 02:17:48 (retention=14d)
+EXIT=0
+
+AFTER
+recent.log.20261205-000000              18 2026/12/5 2:17:48
+rotation-test.log.20261206-021744 11000000 2026/12/6 2:17:44
+rotation-test.log.20261206-021748 11000000 2026/12/6 2:17:47
+```
+
+结论：超限文件被移为带时间戳的轮转文件；15 天前的轮转文件被删除，1 天前的保留。

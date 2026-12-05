@@ -6,10 +6,13 @@
 #   2  invalid configuration or missing database
 #
 # Intended to be invoked by Windows Task Scheduler (see deploy/install-schedule.ps1)
-# or by ``deploy/start.ps1 -InstallSchedule``.  It never writes to canonical data
-# when -DryRun is used.
+# or by ``deploy/start.ps1``.  It never writes to canonical data when -DryRun is
+# used; without -DryRun it writes through data.pipeline.run by design.
 param(
     [string]$Date = "",
+    [string]$CanonicalDb = "",
+    [string]$RunDir = "",
+    [string]$LogDir = "",
     [switch]$DryRun,
     [switch]$SkipCollect,
     [switch]$SkipAlerts
@@ -18,12 +21,19 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "lib\logging.ps1")
 
+if ($RunDir) { $env:QUANT_RUN_DIR = $RunDir }
+if ($LogDir) { $env:QUANT_LOG_DIR = $LogDir }
 Initialize-RunDirs
+$runDir = Get-RunDir
 $logDir = Get-LogDir
 $jobLog = Join-Path $logDir "close-pipeline.log"
 $python = Get-PythonExe
 $repo = Get-RepoRoot
-$canonical = Get-CanonicalDb
+$canonical = if ($CanonicalDb) {
+    [System.IO.Path]::GetFullPath($CanonicalDb)
+} else {
+    Get-CanonicalDb
+}
 $alertsDb = Get-ConfigValue "QUANT_ALERTS_DB" (Join-Path (Get-RunDir) "alerts.sqlite")
 $datasets = (Get-ConfigValue "QUANT_CLOSE_DATASETS" "stock_daily,limit_up_pool,fund_flow,sector_daily,lhb_seat") -split "," |
     ForEach-Object { $_.Trim() } | Where-Object { $_ }
@@ -43,7 +53,7 @@ if (-not (Test-Path -LiteralPath $canonical)) {
     exit 2
 }
 
-Write-DeployLog -LogPath $jobLog -Message "close pipeline start date=$Date dry_run=$DryRun datasets=$($datasets -join ',') source=$source" -Echo
+Write-DeployLog -LogPath $jobLog -Message "close pipeline start date=$Date dry_run=$DryRun datasets=$($datasets -join ',') source=$source pid=$PID run=$runDir" -Echo
 $failed = 0
 
 if (-not $SkipCollect) {

@@ -8,6 +8,8 @@ param(
     [string]$BackupRoot = "",
     [string]$CanonicalDb = "",
     [string]$BusinessDb = "",
+    [string]$RunDir = "",
+    [string]$LogDir = "",
     [int]$KeepDaily = 7,
     [int]$KeepWeekly = 4,
     [int64]$MinFreeBytes = 2GB
@@ -16,6 +18,8 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "lib\logging.ps1")
 
+if ($RunDir) { $env:QUANT_RUN_DIR = $RunDir }
+if ($LogDir) { $env:QUANT_LOG_DIR = $LogDir }
 Initialize-RunDirs
 $logDir = Get-LogDir
 $backupLog = Join-Path $logDir "backup.log"
@@ -24,7 +28,7 @@ if (-not $CanonicalDb) { $CanonicalDb = Get-CanonicalDb }
 if (-not $BusinessDb) { $BusinessDb = Get-BusinessDb }
 $python = Get-PythonExe
 
-Write-DeployLog -LogPath $backupLog -Message "backup start root=$BackupRoot canonical=$CanonicalDb business=$BusinessDb" -Echo
+Write-DeployLog -LogPath $backupLog -Message "backup start root=$BackupRoot canonical=$CanonicalDb business=$BusinessDb pid=$PID run=$(Get-RunDir)" -Echo
 
 if (-not (Test-Path -LiteralPath $CanonicalDb)) {
     Write-DeployLog -LogPath $backupLog -Message "canonical database missing: $CanonicalDb" -Level ERROR -Echo

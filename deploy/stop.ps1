@@ -85,6 +85,8 @@ if (-not $KeepSchedule) {
         & $installer -Action uninstall | Out-Null
         Write-DeployLog -LogPath $stopLog -Message "scheduled tasks removed"
     }
+} else {
+    Write-DeployLog -LogPath $stopLog -Message "scheduled tasks kept (-KeepSchedule)"
 }
 
 Remove-StateFile -Path $stopPath

@@ -1,9 +1,10 @@
 # Start the local quant-system stack: backend + built frontend + watchdog.
+# By default it also installs/refreshes the close-pipeline and backup tasks.
 #
 # Exit codes:
 #   0  all components running (or already running)
 #   1  backend/frontend failed to start or health check timed out
-#   2  invalid configuration or missing prerequisite
+#   2  invalid configuration, missing prerequisite, or task install failed
 #   3  port conflict caused by a foreign process
 #
 # Run once from any directory:
@@ -11,6 +12,7 @@
 param(
     [switch]$SkipBuild,
     [switch]$SkipWatchdog,
+    [switch]$NoSchedule,
     [switch]$InstallSchedule,
     [int]$TimeoutSeconds = 90
 )
@@ -54,8 +56,35 @@ function Test-CommandExists {
     return $null -ne (Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
+function Install-ScheduleTasks {
+    if ($NoSchedule) {
+        Write-DeployLog -LogPath $startLog -Message "schedule installation skipped (-NoSchedule)"
+        return
+    }
+    if ($InstallSchedule) {
+        Write-DeployLog -LogPath $startLog -Message "-InstallSchedule is deprecated; scheduled tasks are installed by default" -Level WARN
+    }
+    $installer = Join-Path $PSScriptRoot "install-schedule.ps1"
+    try {
+        & $installer -Action install -CanonicalDb (Get-CanonicalDb) -BusinessDb (Get-BusinessDb) `
+            -RunDir $runDir -LogDir $logDir -BackupRoot (Get-BackupRoot)
+        $code = $LASTEXITCODE
+    } catch {
+        Write-DeployLog -LogPath $startLog -Message "scheduled task installation failed: $($_.Exception.Message)" -Level ERROR -Echo
+        exit 2
+    }
+    if ($code -ne 0) {
+        Write-DeployLog -LogPath $startLog -Message "scheduled task installation failed code=$code; services remain running" -Level ERROR -Echo
+        exit 2
+    }
+    Write-DeployLog -LogPath $startLog -Message "scheduled tasks installed"
+}
+
 Write-DeployLog -LogPath $startLog -Message "start requested repo=$repo run=$runDir" -Echo
 
+if ($NoSchedule -and $InstallSchedule) {
+    Fail 2 "-NoSchedule and -InstallSchedule cannot be used together"
+}
 if (-not (Test-CommandExists $python) -and -not (Test-Path -LiteralPath $python)) {
     Fail 2 "python not found: $python"
 }
@@ -79,6 +108,7 @@ $watchdogRunning = Test-StateProcess -State $watchdog -ExpectedFragments @("watc
 if ($backendRunning -and $frontendRunning -and ($watchdogRunning -or $SkipWatchdog)) {
     $health = Invoke-Health -Url $healthUrl
     Write-DeployLog -LogPath $startLog -Message "already running backend_pid=$($backend.pid) frontend_pid=$($frontend.pid) health=$($health.ok)" -Echo
+    Install-ScheduleTasks
     Write-Host "already running: backend=http://${backendHost}:${backendPort} frontend=$frontendUrl"
     exit 0
 }
@@ -235,12 +265,7 @@ if (-not $SkipWatchdog -and -not $watchdogRunning) {
     Write-DeployLog -LogPath $startLog -Message "watchdog started pid=$($proc.Id)"
 }
 
-if ($InstallSchedule) {
-    & (Join-Path $PSScriptRoot "install-schedule.ps1") -Action install
-    if ($LASTEXITCODE -ne 0) {
-        Write-DeployLog -LogPath $startLog -Message "schedule installation failed" -Level ERROR
-    }
-}
+Install-ScheduleTasks
 
 Write-DeployLog -LogPath $startLog -Message "start complete backend=http://${backendHost}:${backendPort} frontend=$frontendUrl" -Echo
 Write-Host ""
