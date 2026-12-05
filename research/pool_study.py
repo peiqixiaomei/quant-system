@@ -437,12 +437,18 @@ def net_returns(sample: pd.DataFrame, fees: Any, slippage_bps: float) -> pd.Seri
 
 
 def h1_test(
-    sample: pd.DataFrame, fees: Any, cfg: H1Config
+    sample: pd.DataFrame, fees: Any, cfg: H1Config, *, label: str | None = None
 ) -> dict[str, Any]:
-    """Evaluate H1 on the rows it is given; the caller picks the window."""
+    """Evaluate H1 on the rows it is given; the caller picks the window.
+
+    ``label`` overrides the conclusion vocabulary.  It exists because a window
+    that has already been looked at cannot produce a ``tested_pass``: the
+    caller passes ``"exploratory"`` and the numbers are kept, but they stop
+    claiming to be evidence.
+    """
     if sample.empty:
         return {
-            "status": "insufficient_sample",
+            "status": label or "insufficient_sample",
             "n": 0,
             "reason": "no fillable entries in this window",
         }
@@ -453,7 +459,7 @@ def h1_test(
     # contradict it just as much as a null result, so both conditions matter.
     passed = stats["p_value"] <= 0.05 and stats["mean"] < 0
     return {
-        "status": "tested_pass" if passed else "tested_fail",
+        "status": label or ("tested_pass" if passed else "tested_fail"),
         "n": stats["n"],
         "mean_excess": stats["mean"],
         "t": stats["t"],

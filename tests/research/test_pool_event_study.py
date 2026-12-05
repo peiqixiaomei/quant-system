@@ -429,3 +429,60 @@ def test_h1_runner_refuses_board_biased_sample(tmp_path: Path):
     message = str(excinfo.value)
     assert "refusing" in message
     assert "600" in message
+
+
+def test_h1_test_can_be_labelled_exploratory():
+    """A window that was already looked at must not claim tested_pass."""
+    rng = np.random.default_rng(7)
+    exits = 9.5 + rng.normal(0, 0.02, 30)
+    sample = pd.DataFrame(
+        {
+            "entry_open": [10.0] * 30,
+            "exit_open": exits,
+            "gross_return": exits / 10.0 - 1,
+            "benchmark": [0.0] * 30,
+        }
+    )
+    raw = h1_test(sample, FeeModel(), H1Config())
+    assert raw["status"] == "tested_pass"
+    relabelled = h1_test(sample, FeeModel(), H1Config(), label="exploratory")
+    assert relabelled["status"] == "exploratory"
+    # The numbers stay; only the claim changes.
+    assert relabelled["mean_excess"] == pytest.approx(raw["mean_excess"])
+
+
+def test_confirmatory_mode_reports_insufficient_sample_before_any_forward_day(tmp_path: Path):
+    """No trading day after the freeze date yet -> insufficient_sample, not a verdict."""
+    from research.pool_h1 import run_h1
+
+    rows = [
+        {
+            "code": f"{prefix}{i:03d}.SZ",
+            "trade_date": str(d.date()),
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+        for prefix in ("000", "001", "002")
+        for i in range(40)
+        for d in CAL[:3]
+    ]
+    bars = pd.DataFrame(
+        [
+            {
+                "code": row["code"],
+                "trade_date": row["trade_date"],
+                "open": 10.0,
+                "pre_close": 9.9,
+                "is_st": 0,
+            }
+            for row in rows
+        ]
+    )
+    path = _write_db(tmp_path / "noforward.db", pd.DataFrame(rows), bars)
+    result = run_h1(path, confirmatory=True)
+    assert result["mode"] == "confirmatory"
+    assert result["status"] == "insufficient_sample"
+    assert result["window"] is None
+    assert "after" in result["reason"]

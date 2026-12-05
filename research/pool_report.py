@@ -403,11 +403,24 @@ def render_report(results: dict[str, Any]) -> str:
         "- 单一假设，不做参数网格，不拆 H2/H3；若将来要报多个，必须用 "
         "`engine/stats.py` 的 `benjamini_hochberg` 并报调整后 p 值。",
         "",
-        "**一条必须写明的方法论问题**：在本方案定稿之前，开发过程中曾用当时的库"
-        "（约 1,200 只、深市主板）跑通过完整流程两次，因此 train/test 的 p 值与效应量"
-        "在当时被看到过。那些数字没有进入本报告，但严格意义上「test 只看一次」已被破坏。"
-        "正式执行时须把它记为**已污染**，并要求更强的证据（见 "
-        "`research/docs/pool-event-study-C-plan.md` 末节）。",
+        "### 4.2 一条必须先读的方法论问题：H1 已经不是预注册的了",
+        "",
+        "在本方案定稿之前，开发过程中曾用当时的库（约 1,200 只、深市主板）"
+        "跑通过完整流程两次，因此 train/test 的 p 值与效应量在当时被看到过。"
+        "那些数字没有进入本报告，但**看过数据之后，同一个假设就不再是预注册的**。"
+        "这不是道德问题，是统计问题：后续任何稳健性检查都可能被无意识地朝已知结果调。",
+        "",
+        "所以 H1 的执行分三层：",
+        "",
+        "| 层 | 窗口 | 标签 | 能说明什么 |",
+        "| --- | --- | --- | --- |",
+        "| 探索性 | 已冻结的 train/test | `exploratory` | 只能写「在这个子集上观察到 X」 |",
+        "| 稳健性 | 同上 + 分年/剔除极端日 | 仍是 `exploratory` | 排除「一个极端月份驱动结论」 |",
+        "| 确认性 | 2026-12-06 之后新增交易日 | `tested_pass` / `tested_fail` | 唯一能算 p 值的层 |",
+        "",
+        "确认性窗口由 `PLAN_FROZEN_ON = \"2026-12-06\"` 与 `_confirmatory_window()` 强制，"
+        "起点永远是冻结日之后第一个交易日，不能手工挑区间；执行前不得查看该窗口。"
+        "细节见 `research/docs/pool-event-study-C-plan.md`。",
         "",
         "## 5. 局限",
         "",
@@ -500,7 +513,14 @@ def run_study(db: str | Path) -> dict[str, Any]:
             "reason": "stock_daily coverage is a board-selected subset, not a "
             "random thinning; the single-use test window is left unspent",
             "gate": MIN_CODE_COVERAGE,
+            "plan_frozen_on": "2026-12-06",
+            "layers": {
+                "exploratory": "frozen train/test windows, already looked at",
+                "robustness": "by-year sign consistency and excluding 2026-11-27/30",
+                "confirmatory": "trading days after the freeze date, unread before the run",
+            },
             "runner": "python -m research.pool_h1 --db <db>",
+            "confirmatory_runner": "python -m research.pool_h1 --db <db> --confirmatory",
         },
         "events_2026_11": _november_2026(data),
     }

@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05T23:59:54",
-  "stamp": "20261205",
+  "generated_at": "2026-12-06T00:04:05",
+  "stamp": "20261206",
   "config": {
     "board_min": 3,
     "hold_days": 5,
@@ -48,7 +48,7 @@
     "days_2023": 129
   },
   "stock_daily": {
-    "codes": 1259
+    "codes": 1266
   },
   "ladder": {
     "overall": [
@@ -2236,13 +2236,13 @@
   },
   "h1_coverage": {
     "pool_codes": 3649,
-    "covered_codes": 1019,
-    "code_coverage": 0.27925459029871197,
-    "row_join_rate": 0.3905795952871559,
+    "covered_codes": 1023,
+    "code_coverage": 0.2803507810359002,
+    "row_join_rate": 0.39264014371004385,
     "by_prefix": {
       "002": {
-        "rate": 0.7686344663088849,
-        "joined": 9023,
+        "rate": 0.7752789845813102,
+        "joined": 9101,
         "rows": 11739
       },
       "600": {
@@ -2315,7 +2315,14 @@
     "executed": false,
     "reason": "stock_daily coverage is a board-selected subset, not a random thinning; the single-use test window is left unspent",
     "gate": 0.9,
-    "runner": "python -m research.pool_h1 --db <db>"
+    "plan_frozen_on": "2026-12-06",
+    "layers": {
+      "exploratory": "frozen train/test windows, already looked at",
+      "robustness": "by-year sign consistency and excluding 2026-11-27/30",
+      "confirmatory": "trading days after the freeze date, unread before the run"
+    },
+    "runner": "python -m research.pool_h1 --db <db>",
+    "confirmatory_runner": "python -m research.pool_h1 --db <db> --confirmatory"
   },
   "events_2026_11": {
     "by_day": {
