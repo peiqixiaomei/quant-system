@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from paper.ledger import Ledger, fee_total  # noqa: E402
+from paper.ledger import Ledger  # noqa: E402
 from paper.store import connect  # noqa: E402
 
 
@@ -68,39 +68,15 @@ def account_pnl(account_id: str, as_of_date: str, closes: dict[str, float],
                 db_path: str | Path | None = None) -> dict:
     """按 paper_ledger 的成交/持仓 + 收盘价重算 P·L（不估算）。
 
-    总收益率分母是账户投入本金：当前现金 + 全部买入净流出 - 全部卖出净流入，
-    即按成交现金流反推的 initial cash（契约无 initial_cash 列）。
-    已实现盈亏按 FIFO 从成交重放，与剩余持仓的 avg_cost 口径不同，故用
-    总资产/本金-1 而非 total_pnl/本金，避免 FIFO 与移动加权平均混用。
+    估值、FIFO 已实现/浮动、本金反推、总收益率全部在 `Ledger.pnl()` 内完成；
+    本层只做「路由 → 账本」适配与未知账户 404，不再用残差反推已实现盈亏。
     """
     conn = connect(db_path)
     try:
         ledger = Ledger(conn)
         if ledger.account(account_id) is None:
             raise UnknownAccount(account_id)
-        pnl = ledger.pnl(account_id, as_of_date, closes)
-        filled = [o for o in ledger.orders(account_id) if o["status"] == "filled"]
-        initial_cash = float(pnl["cash"])
-        for o in filled:
-            qty, price = int(o["qty"]), float(o["price"])
-            notional = round(qty * price, 2)
-            fee = fee_total(o["side"], qty, price)
-            initial_cash += notional + fee if o["side"] == "buy" else -(notional - fee)
-        initial_cash = round(initial_cash, 2)
-        total_assets = float(pnl["total_assets"])
-        # FIFO 已实现与移动加权平均持仓成本是两套口径；总额统一按现金流重算，
-        # 避免同一响应里 realized+unrealized 与 total_assets 对不上。
-        # 用响应里已取整到 4 位的浮盈反推，保证前端拿到的字段自身能对上。
-        realized = round(
-            total_assets - initial_cash - float(pnl["unrealized_pnl"]), 2
-        )
-        pnl["initial_cash"] = initial_cash
-        pnl["realized_pnl"] = realized
-        pnl["total_pnl"] = round(realized + float(pnl["unrealized_pnl"]), 2)
-        pnl["total_return"] = (
-            round(total_assets / initial_cash - 1.0, 6) if initial_cash > 0 else 0.0
-        )
-        return pnl
+        return ledger.pnl(account_id, as_of_date, closes)
     finally:
         conn.close()
 

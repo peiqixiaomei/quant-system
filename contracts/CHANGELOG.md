@@ -3,6 +3,21 @@
 契约目录（openapi.yaml / db-schema.sql / data-dictionary.md / events.md /
 signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md「版本变更」。
 
+## v0.8（2026-12-06，并入 B5 后端接口补齐）
+
+- 本版把 v0.5 的全部内容并入 master 现状（v0.6/v0.7 已合入）：`/paper/accounts/{id}/pnl`、
+  `/market/latest-trade-date`、`/market/daily` 分页、`PaperPnl` / `PaperPnlPosition`、
+  `LatestTradeDate`、`Health.seed_rows`、`PaperOrder` 的 `order_date`/`fill_date`
+  语义、`paper_order` DDL 与旧库迁移规则。
+- v0.6 的 `/reports`、`/reports/{date}` 与 `Report` / `ReportBundle` / `ReportList`
+  schema 保持不动；v0.7 的 `/risk/config`、`/risk/status` 与 `Risk*` schema 保持不动。
+- `/pnl` 返工语义：按估值日重放（只计 `fill_date <= date` 的成交），已实现与浮动
+  统一 FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`
+  由构造保证，不再用残差反推；`positions[].cost_basis` 为 FIFO 剩余总成本。
+- 版本号说明：0.7.0 已由 #24 组合风控实际发布到 master，同一版本号不能再装第二批
+  paths；按「不重排历史、只往前递增」接续为 **0.8.0**。v0.5 的 paths 在 rebase 时
+  并入，随 v0.8 发布。
+
 ## v0.7（2026-12-06，组合风控接入）
 
 - `openapi.yaml` 升 `0.7.0`：**只追加** `/risk/config`（GET/PUT）、`/risk/status`
@@ -77,7 +92,7 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
 
 ### 字段语义变更
 - `PaperPnl` / `PaperPnlPosition`：`/pnl` 按估值日重放，FIFO 口径统一。
-  `realized_pnl` 为估值日前成交的 FIFO 已实现，`unrealized_pnl` 用 FIFO 剩余
+  `realized_pnl` 改为估值日前成交的 FIFO 已实现，`unrealized_pnl` 用 FIFO 剩余
   成本计算；`positions[].avg_cost` 由移动加权平均改为 FIFO 剩余批次单位成本，
   并新增 `cost_basis` 供前端自证 `unrealized_pnl`。
 - `PaperOrder` 移除 `trade_date`，改为 `order_date`（决策日，永不改写）+
@@ -88,25 +103,6 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
 - `contracts/db-schema.sql` 的 `paper_order` DDL 同步为 `order_date DATE` +
   `fill_date DATE`，与迁移结果一致。
 - `contracts/data-dictionary.md` G13 记为 v0.5 已修复日期部分。
-
-### 版本号
-- v0.5 为分支内草稿（曾把 `info.version` 从 0.4.0 提到 0.5.0），实际随 v0.8.0 发布；不单独占用已发布的 0.5.0。
-
-## v0.8（2026-12-06，并入 B5 后端接口补齐）
-
-- 本版把 v0.5 的全部内容并入 master 现状（v0.6 已合入）：`/paper/accounts/{id}/pnl`、
-  `/market/latest-trade-date`、`/market/daily` 分页、`PaperPnl` / `PaperPnlPosition`、
-  `LatestTradeDate`、`Health.seed_rows`、`PaperOrder` 的 `order_date`/`fill_date`
-  语义、`paper_order` DDL 与旧库迁移规则。
-- v0.6 的 `/reports`、`/reports/{date}` 与 `Report` / `ReportBundle` / `ReportList`
-  schema 保持不动。
-- `/pnl` 返工语义：按估值日重放（只计 `fill_date <= date` 的成交），已实现与浮动
-  统一 FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`
-  由构造保证，不再用残差反推；`positions[].cost_basis` 为 FIFO 剩余总成本。
-- v0.7 的 `/risk/config`、`/risk/status` 与 `Risk*` schema 保持不动。
-- 版本号说明：0.7.0 已由 #24 组合风控实际发布到 master，同一版本号不能再装第二批
-  paths；按「不重排历史、只往前递增」接续为 **0.8.0**。v0.5 的 paths 在 rebase 时
-  并入，随 v0.8 发布。
 
 ## v0.4（2026-12-05）
 

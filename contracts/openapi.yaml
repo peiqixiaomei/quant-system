@@ -10,6 +10,10 @@ info:
 
     v0.5 新增 `/paper/accounts/{id}/pnl`、`/market/latest-trade-date`，`/market/daily`
     支持 limit/offset 分页并返回 total；逐路由补齐 v0.4 漏声明的实现字段。
+    `/pnl` 按估值日重放（只计 `fill_date <= date` 的成交），已实现与浮动统一
+    FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`。
+    响应结构与 `backend/app/` 的实际返回逐字段对齐（来源见各 schema 的 description）。
+    凡后端未返回的字段，本契约不声明。
 
     v0.6 只追加 `/reports` 与 `/reports/{date}` 两段 paths 与对应 schema，
     v0.4 已有的 paths 与 schema 未改动（避免与平台后端分支 rebase 冲突）。
@@ -254,7 +258,10 @@ paths:
           in: query
           required: false
           schema: { type: string, format: date }
-          description: 估值日；缺省取行情库最新交易日。指定日无持仓收盘价时按最近不晚于该日的收盘价估值
+          description: |
+            估值日；缺省取行情库最新交易日。只重放 `fill_date <= date` 的已成交委托，
+            估值日之后的成交不进入现金/持仓/已实现。持仓收盘价取不晚于该日的最近收盘价；
+            缺价持仓按 FIFO 成本估值并在 `missing_closes` 列出。
       responses:
         '200':
           description: 盈亏明细
@@ -740,24 +747,34 @@ components:
 
     PaperPnlPosition:
       type: object
-      description: paper/ledger.py `pnl()` 的 positions 明细
-      required: [code, qty, avg_cost, close, market_value, unrealized_pnl]
+      description: |
+        paper/ledger.py `pnl()` 的 positions 明细。成本口径统一为 **FIFO**：
+        `avg_cost` 是估值日剩余批次的加权单位成本（含买入费用），`cost_basis`
+        是这些剩余批次的总成本。`unrealized_pnl == qty * close - cost_basis`。
+      required: [code, qty, avg_cost, cost_basis, close, market_value, unrealized_pnl]
       properties:
         code: { type: string }
         qty: { type: integer }
-        avg_cost: { type: number, description: 含买入费用的持仓成本 }
-        close: { type: number, description: 估值收盘价；缺行情时退回收盘=成本 }
+        avg_cost:
+          type: number
+          description: FIFO 剩余批次加权单位成本（含买入费用），非移动加权平均
+        cost_basis:
+          type: number
+          description: FIFO 剩余批次总成本（含买入费用）；unrealized_pnl = qty*close - cost_basis
+        close: { type: number, description: 估值收盘价；缺行情时退回成本 }
         market_value: { type: number }
         unrealized_pnl: { type: number }
 
     PaperPnl:
       type: object
       description: |
-        paper/ledger.py `pnl()` 的真实重算结果。已实现盈亏按 FIFO 从
-        paper_order 的 filled 成交重放；浮动盈亏按持仓 avg_cost 与收盘价计算。
-        `total_return` 是总收益率，分母为账户投入本金（见 `initial_cash`）。
-        `realized_pnl` 由成交现金流反推，保证
-        `realized_pnl + unrealized_pnl == total_assets - initial_cash`。
+        paper/ledger.py `pnl()` 的真实重算结果，按估值日重放：
+        以成交现金流反推的 `initial_cash` 为起点，只重放 `fill_date <= as_of` 的
+        filled 成交，得到该日现金、FIFO 剩余批次与已实现盈亏。已实现与浮动统一
+        FIFO 口径（含费用），故
+        `realized_pnl + unrealized_pnl == total_assets - initial_cash` 由构造保证，
+        不是残差反推。`as_of` 不早于最新成交日时，`cash`/`total_assets` 与账本
+        当前状态一致。`total_return = total_assets / initial_cash - 1`。
       required:
         [account_id, as_of, cash, market_value, total_assets, realized_pnl,
          unrealized_pnl, total_pnl, total_return, initial_cash, positions,
@@ -770,13 +787,15 @@ components:
         total_assets: { type: number }
         realized_pnl:
           type: number
-          description: 已实现盈亏（含费用），= 总资产 - 投入本金 - 浮动盈亏
+          description: 估值日前已成交的 FIFO 已实现盈亏（含费用），非残差反推
         unrealized_pnl: { type: number, description: 浮动盈亏 }
         total_pnl: { type: number, description: 已实现 + 浮动 }
         total_return:
           type: number
           description: 总收益率 = total_assets / initial_cash - 1（含费用与未实现盈亏）
-        initial_cash: { type: number, description: 由当前现金与成交现金流反推的本金 }
+        initial_cash:
+          type: number
+          description: 由当前现金与全部成交现金流反推的本金（契约无 initial_cash 列）
         positions:
           type: array
           items: { $ref: '#/components/schemas/PaperPnlPosition' }
