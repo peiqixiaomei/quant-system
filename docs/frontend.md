@@ -82,10 +82,11 @@ overlay 200 / modal 300 / toast 400`；面板内边距 12–16px，表格行高 
 
 | 路由 | 页面 | 数据来源 |
 | --- | --- | --- |
-| `/` | 指挥台：KPI（样本/上涨家数/下跌家数/平盘家数用后端真实计数，±1% 内/涨幅≥10%/跌幅≤-10% 用 11 档 buckets）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/health`、`/market/breadth`、`/signals` |
-| `/market` | 行情：代码查询（纯数字补 `.SH/.SZ/.BJ`）、K 线 + 成交量、区间 60/120/250、指标条、日线明细 | `/market/daily` |
+| `/` | 指挥台：默认日期取库内最新交易日；KPI（样本/上涨家数/下跌家数/平盘家数用后端真实计数，±1% 内/涨幅≥10%/跌幅≤-10% 用 11 档 buckets）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/market/latest-trade-date`、`/health`、`/market/breadth`、`/signals` |
+| `/market` | 行情：代码查询（纯数字补 `.SH/.SZ/.BJ`）、K 线 + 成交量、分页（100/250/500/全量）、指标条、日线明细 | `/market/daily` |
 | `/signals` | 信号清单（id/name/status/version/params/disclaimer）+ 单信号试跑（按 params spec 动态表单 → POST run → status/count/命中/meta.reason） | `/signals`、`/signals/{id}/run` |
-| `/paper` | 模拟盘：账户现金、持仓、委托流水、成交；盈亏位写「接口未提供」 | `/paper/accounts/{id}/orders` |
+| `/paper` | 模拟盘：账户现金、盈亏（cash/market_value/realized/unrealized/total_assets/total_return）、持仓、委托流水、成交 | `/paper/accounts/{id}/orders`、`/paper/accounts/{id}/pnl` |
+| `/reports` | 报告：已落库报告列表（可按 `report_type` 过滤）+ 详情（markdown 原样、content 折叠展示） | `/reports`、`/reports/{date}` |
 
 ### 指挥台 KPI 语义
 
@@ -113,10 +114,36 @@ KPI 用两套口径，都对，但语义不同，不能互相替代：
 - 试跑 `reason` 原样完整展示（换行、不截断、不美化）。
 - `status != ok`（如 `no_data`）或命中 0 时，必须显式展示 `meta.reason`，不当空列表。
 
+### 指挥台默认日期
+
+打开页面先取 `GET /market/latest-trade-date`，用 `trade_date` 作默认日期：
+
+- `has_data=false`（`trade_date` 为 null）→ 展示「行情库暂无数据」空态，**不发** breadth 请求；
+- `is_closed=false` → 顶栏标注「当日未收盘」，数据本身不变；
+- 用户手动改日期以用户选择为准（重新请求 breadth）。
+
+### 行情分页
+
+`/market/daily` 用 `limit`/`offset` 分页，默认 `limit=100`；「全量」= 不传 limit（响应 `limit=null`）。
+总条数用响应 `total`，当前页用 `count`/`limit`/`offset`。换代码时 offset 归零。
+
 ### 模拟盘约束
 
-- P·L 不做估算。按最近收盘价算浮盈属业务计算，前端不实现；
-  盈亏位显示「接口未提供」，缺口见报告。
+- 盈亏全部来自 `GET /paper/accounts/{id}/pnl`，前端只格式化，不做估算。
+- `date` 为估值日，留空不传（后端取最新交易日）；已查询过账户时改日期立即重算。
+- `missing_closes` 非空时在页面上明示「这些持仓缺收盘价，按成本估值」并列出代码。
+- 盈亏正负按红涨绿跌着色（`tone`），`total_return` 按百分比格式化（`fmtPct(v*100)`）。
+- 503（行情库无可用数据）→ 空态，文案照后端语义，不编造数字。
+- 委托表按契约 v0.8 分列展示 `order_date`（决策日，永不改写）与 `fill_date`（成交日，
+  pending/rejected 为 null），不再使用 v0.7 之前的 `trade_date`。
+
+### 报告页约束
+
+- 只读已落库报告，不重算；`markdown` 原样展示，`content` 折叠为 JSON 原样展示。
+- `count=0` 且 `source=missing` 是空态不是错误，展示后端 `disclaimer`。
+- 同日可能有多份报告（daily_review + research），列表行 key 用 `trade_date:report_type` 复合键；
+  详情展示该日全部报告，被点击的那份置顶并标「已选中」。
+- 页面固定展示「研究参考 · 不可执行 · 未回测」。
 
 ## 响应式
 
@@ -131,6 +158,7 @@ UI 一改就过期，截图不提交。人工比对步骤：
 cd backend
 QUANT_SOURCE_DB=C:/Users/qiaozhilaoge/orca/quant-data/quant.db \
 QUANT_BUSINESS_DB=<临时目录>/paper.db \
+QUANT_REPORTS_DB=<临时目录>/reports.sqlite \
   python -m uvicorn app.main:app --port 8010
 
 # 前端

@@ -58,7 +58,15 @@ function breadthPayload(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function routeFetch(breadth = breadthPayload()) {
+const LATEST = {
+  trade_date: '2026-12-04',
+  has_data: true,
+  is_closed: true,
+  as_of: '2026-12-04T15:30:00',
+  source: 'db',
+}
+
+function routeFetch(breadth = breadthPayload(), latest: Record<string, unknown> = LATEST) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -67,6 +75,9 @@ function routeFetch(breadth = breadthPayload()) {
           JSON.stringify({ status: 'ok', db: 'q.duckdb', backend: 'duckdb', stock_daily_rows: 1064264, source: 'db' }),
           { status: 200 },
         )
+      }
+      if (url.includes('/market/latest-trade-date')) {
+        return new Response(JSON.stringify(latest), { status: 200 })
       }
       if (url.includes('/market/breadth')) {
         return new Response(JSON.stringify(breadth), { status: 200 })
@@ -180,6 +191,7 @@ describe('DashboardView', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
+        if (url.includes('/market/latest-trade-date')) return new Response(JSON.stringify(LATEST), { status: 200 })
         if (url.includes('/market/breadth')) return new Response(JSON.stringify({ detail: 'no data' }), { status: 404 })
         if (url.includes('/health')) return new Response(JSON.stringify({ status: 'ok', db: 'x' }), { status: 200 })
         return new Response(JSON.stringify([]), { status: 200 })
@@ -189,5 +201,33 @@ describe('DashboardView', () => {
     await settle()
     expect(w.text()).toContain('该交易日无涨跌样本')
     expect(w.text()).toContain('换一个交易日')
+  })
+
+  it('默认日期取 /market/latest-trade-date 的 trade_date', async () => {
+    routeFetch()
+    const w = mount(DashboardView)
+    await settle()
+    const input = w.find('input[type="date"]')
+    expect((input.element as HTMLInputElement).value).toBe('2026-12-04')
+    const urls = vi.mocked(fetch).mock.calls.map((c) => c[0] as string)
+    expect(urls.some((u) => u.includes('/market/latest-trade-date'))).toBe(true)
+    expect(urls.some((u) => u.includes('/market/breadth') && u.includes('date=2026-12-04'))).toBe(true)
+  })
+
+  it('has_data=false 时展示行情库暂无数据，且不发 breadth 请求', async () => {
+    routeFetch(breadthPayload(), { trade_date: null, has_data: false, is_closed: false, as_of: null, source: 'db' })
+    const w = mount(DashboardView)
+    await settle()
+    expect(w.text()).toContain('行情库暂无数据')
+    const urls = vi.mocked(fetch).mock.calls.map((c) => c[0] as string)
+    expect(urls.some((u) => u.includes('/market/breadth'))).toBe(false)
+  })
+
+  it('is_closed=false 时标注「当日未收盘」，但不改数据', async () => {
+    routeFetch(breadthPayload(), { ...LATEST, is_closed: false })
+    const w = mount(DashboardView)
+    await settle()
+    expect(w.text()).toContain('当日未收盘')
+    expect(statValue(w, '上涨家数')).toBe('52')
   })
 })

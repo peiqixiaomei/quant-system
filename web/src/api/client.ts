@@ -8,7 +8,12 @@ import type {
   BreadthResponse,
   DailyResponse,
   HealthResponse,
+  LatestTradeDate,
   PaperOrdersResponse,
+  PaperPnl,
+  ReportBundle,
+  ReportList,
+  ReportType,
   Signal,
   SignalRunResponse,
 } from './types'
@@ -107,12 +112,21 @@ export const api = {
 
   breadth: (date: string) => request<BreadthResponse>('/market/breadth', { params: { date } }),
 
-  daily: (code: string, start?: string, end?: string) => {
+  /**
+   * GET /market/daily —— 分页：limit=null 表示不分页（不传 limit）；
+   * 只传 offset 时后端 limit 缺省 10000。
+   */
+  daily: (code: string, opts: { start?: string; end?: string; limit?: number | null; offset?: number } = {}) => {
     const params: Record<string, string> = { code }
-    if (start) params.start = start
-    if (end) params.end = end
+    if (opts.start) params.start = opts.start
+    if (opts.end) params.end = opts.end
+    if (opts.limit !== null && opts.limit !== undefined) params.limit = String(opts.limit)
+    if (opts.offset !== undefined) params.offset = String(opts.offset)
     return request<DailyResponse>('/market/daily', { params })
   },
+
+  /** GET /market/latest-trade-date —— 库内最新交易日，has_data=false 表示库空。 */
+  latestTradeDate: () => request<LatestTradeDate>('/market/latest-trade-date'),
 
   signals: () => request<Signal[]>('/signals'),
 
@@ -141,4 +155,25 @@ export const api = {
   /** GET /paper/accounts/{id}/orders */
   paperOrders: (accountId: string) =>
     request<PaperOrdersResponse>(`/paper/accounts/${encodeURIComponent(accountId)}/orders`),
+
+  /**
+   * GET /paper/accounts/{id}/pnl —— date 为估值日，缺省不传（后端取最新交易日）。
+   * 503 表示行情库无可用数据、无法估值。
+   */
+  paperPnl: (accountId: string, date?: string) => {
+    const params: Record<string, string> = {}
+    if (date) params.date = date
+    return request<PaperPnl>(`/paper/accounts/${encodeURIComponent(accountId)}/pnl`, { params })
+  },
+
+  /** GET /reports —— report_type 过滤（daily_review / research），limit 可选。 */
+  reports: (opts: { report_type?: ReportType; limit?: number } = {}) => {
+    const params: Record<string, string> = {}
+    if (opts.report_type) params.report_type = opts.report_type
+    if (opts.limit !== undefined) params.limit = String(opts.limit)
+    return request<ReportList>('/reports', { params })
+  },
+
+  /** GET /reports/{date} —— 某交易日已落库报告；无记录时 count=0、source=missing。 */
+  report: (date: string) => request<ReportBundle>(`/reports/${encodeURIComponent(date)}`),
 }

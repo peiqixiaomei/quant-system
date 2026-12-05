@@ -6,6 +6,7 @@ import {
   bucketSign,
   type BreadthResponse,
   type HealthResponse,
+  type LatestTradeDate,
   type Signal,
 } from '../api/types'
 import { useAsync } from '../composables/useAsync'
@@ -20,23 +21,44 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 
 /**
- * 默认「昨日」：后端无「最近交易日」接口（见报告后端缺口），
- * 因此默认昨日收盘口径；无数据时空态提示改选交易日。
+ * 默认日期来自 GET /market/latest-trade-date（库内最新交易日）。
+ * has_data=false 时不发 breadth 请求，直接走「行情库暂无数据」空态。
+ * 用户手动改日期时以用户选择为准（watch 触发 breadth）。
  */
-const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
-const date = ref(yesterday)
+const date = ref('')
 
 const health = useAsync<HealthResponse>(() => api.health())
+const latest = useAsync<LatestTradeDate>(() => api.latestTradeDate())
 const breadth = useAsync<BreadthResponse>(() => api.breadth(date.value))
 const signals = useAsync<Signal[]>(() => api.signals())
 
-onMounted(() => {
+/** 行情库为空：不发 breadth，页面展示空态。 */
+const noMarketData = computed(
+  () => latest.status.value === 'success' && latest.data.value?.has_data === false,
+)
+
+onMounted(async () => {
   health.run()
-  breadth.run()
   signals.run()
+  await latest.run()
+  const d = latest.data.value
+  if (d?.has_data && d.trade_date) {
+    date.value = d.trade_date
+  }
 })
 
-watch(date, () => breadth.run())
+watch(date, (d) => {
+  if (!d) return
+  breadth.run()
+})
+
+const notClosed = computed(() => latest.data.value?.has_data === true && latest.data.value.is_closed === false)
+
+async function reloadLatest() {
+  await latest.run()
+  const d = latest.data.value
+  if (d?.has_data && d.trade_date) date.value = d.trade_date
+}
 
 const buckets = computed(() => breadth.data.value?.buckets ?? {})
 
@@ -111,7 +133,9 @@ const allDraft = computed(
 )
 
 const breadthEmpty = computed(
-  () => breadth.status.value === 'success' && (breadth.notFound.value || sample.value === 0),
+  () =>
+    noMarketData.value ||
+    (breadth.status.value === 'success' && (breadth.notFound.value || sample.value === 0)),
 )
 </script>
 
@@ -121,14 +145,37 @@ const breadthEmpty = computed(
       <h1>指挥台</h1>
       <div class="toolbar">
         <label class="date-label">交易日</label>
-        <input v-model="date" type="date" />
+        <input v-model="date" type="date" :disabled="noMarketData" />
+        <Badge v-if="notClosed" variant="warn" label="当日未收盘" />
+        <span v-if="latest.data.value?.trade_date" class="muted latest-hint mono">
+          最新交易日 {{ latest.data.value.trade_date }}
+        </span>
       </div>
     </div>
 
     <!-- KPI 一行 -->
     <Panel dense class="kpi-panel">
       <LoadingState
-        v-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
+        v-if="latest.status.value === 'loading' || latest.status.value === 'idle'"
+        compact
+        text="读取最新交易日"
+      />
+      <ErrorState
+        v-else-if="latest.status.value === 'error'"
+        compact
+        title="最新交易日读取失败"
+        :message="latest.error.value"
+        retryable
+        @retry="reloadLatest()"
+      />
+      <EmptyState
+        v-else-if="noMarketData"
+        compact
+        text="行情库暂无数据"
+        hint="后端 /market/latest-trade-date 返回 has_data=false：stock_daily 为空，暂无可展示的涨跌分布。"
+      />
+      <LoadingState
+        v-else-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
         compact
         text="涨跌分布加载中"
       />
@@ -161,7 +208,17 @@ const breadthEmpty = computed(
       <!-- 11 档分布 -->
       <Panel title="涨跌分布 · 11 档" subtitle="/market/breadth" class="span-2">
         <LoadingState
-          v-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
+          v-if="latest.status.value === 'loading' || latest.status.value === 'idle'"
+          compact
+        />
+        <EmptyState
+          v-else-if="noMarketData"
+          compact
+          text="行情库暂无数据"
+          hint="stock_daily 为空，无涨跌分布可展示。"
+        />
+        <LoadingState
+          v-else-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
           compact
         />
         <ErrorState
@@ -277,6 +334,7 @@ const breadthEmpty = computed(
 .page-head h1 { margin: 0; }
 .page-head .toolbar { margin-left: auto; }
 .date-label { font-size: var(--fs-12); color: var(--color-text-dim); }
+.latest-hint { font-size: var(--fs-11); }
 
 .kpi-panel { margin-bottom: var(--sp-16); }
 .kpi-row {
