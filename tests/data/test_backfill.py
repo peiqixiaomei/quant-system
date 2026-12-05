@@ -1,0 +1,144 @@
+"""T5 回填离线测试：单股转换口径、复权因子推导、幂等 UPSERT、断点状态。"""
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from data.backfill import backfill as B
+from data.collectors import schema
+from data.pipeline.landing import Landing, connect, ensure_schema
+
+
+# ---------------------------------------------------------------- build_rows 口径
+def _raw(d, close, preclose, tradestatus="1", is_st="0", high=None, low=None,
+         open_=None, pct="1.0"):
+    high = close if high is None else high
+    low = close if low is None else low
+    open_ = close if open_ is None else open_
+    return [d, "sh.600000", str(open_), str(high), str(low), str(close),
+            str(preclose), "1000", "1500", "0.5", str(pct), tradestatus, is_st]
+
+
+def test_build_rows_basic_mapping():
+    raw = [
+        _raw("2024-01-02", 5.9002, 5.9181, pct="-0.3021"),
+        _raw("2024-01-03", 5.9360, 5.9002, pct="0.6061"),
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    assert list(df.columns) == schema.DATASET_COLUMNS["stock_daily"] + ["as_of"]
+    assert len(df) == 2
+    r = df.iloc[0]
+    assert r["code"] == "600000.SH"
+    assert r["trade_date"] == "2024-01-02"
+    assert r["close"] == pytest.approx(5.9002)
+    assert r["pre_close"] == pytest.approx(5.9181)
+    assert r["pct_chg"] == pytest.approx(-0.3021)
+    assert r["turnover"] == pytest.approx(0.5)
+    assert r["as_of"] == "2024-01-02 15:30:00"
+
+
+def test_build_rows_skips_suspended():
+    raw = [_raw("2024-01-02", 5.9, 5.9, tradestatus="0")]
+    df = B.build_rows("600000.SH", raw, [])
+    assert df.empty
+
+
+def test_build_rows_preclose_fallback_to_prev_close():
+    # 第一行 preclose 空 -> 用上一日 close（首行无上一日 -> None）
+    raw = [
+        _raw("2024-01-02", 5.90, ""),
+        _raw("2024-01-03", 6.00, ""),
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    assert pd.isna(df.iloc[0]["pre_close"]) or df.iloc[0]["pre_close"] is None
+    assert df.iloc[1]["pre_close"] == pytest.approx(5.90)
+
+
+def test_build_rows_pct_fallback_when_missing():
+    # pctChg 空 -> 按 close/pre_close-1 计算
+    raw = [_raw("2024-01-02", 11.0, 10.0, pct="")]
+    df = B.build_rows("600000.SH", raw, [])
+    assert df.iloc[0]["pct_chg"] == pytest.approx(10.0)
+
+
+def test_build_rows_adj_factor_from_fore_factor():
+    # 事件：2024-01-01 fore=0.9；2024-06-01 fore=0.95
+    events = [
+        ["sh.600000", "2024-01-01", "0.9", "0.9", "0.9"],
+        ["sh.600000", "2024-06-01", "0.95", "0.95", "0.95"],
+    ]
+    raw = [_raw("2024-03-01", 10.0, 9.9), _raw("2024-07-01", 10.0, 9.9)]
+    df = B.build_rows("600000.SH", raw, events)
+    assert df.iloc[0]["adj_factor"] == pytest.approx(0.9)
+    assert df.iloc[1]["adj_factor"] == pytest.approx(0.95)
+
+
+def test_build_rows_adj_factor_uses_event_before_range():
+    # 回归：区间首日之前的最近事件决定首段 adj_factor（曾因从 start 起拉漏掉区间前事件而为 NULL）
+    events = [
+        ["sh.600000", "2020-07-23", "0.771461", "10.312133", "10.312133"],
+        ["sh.600000", "2021-07-21", "0.810399", "10.832619", "10.832619"],
+    ]
+    raw = [_raw("2020-09-30", 7.2440, 7.2440), _raw("2021-08-01", 7.0, 7.0)]
+    df = B.build_rows("600000.SH", raw, events)
+    assert df.iloc[0]["adj_factor"] == pytest.approx(0.771461)
+    assert df.iloc[1]["adj_factor"] == pytest.approx(0.810399)
+
+
+def test_build_rows_limit_up_requires_close_eq_high():
+    # 主板 10%：10.00 -> 11.00 涨停；收盘=最高=涨停价
+    raw = [_raw("2024-01-02", 11.0, 10.0, high=11.0, low=10.5, pct="10.0")]
+    df = B.build_rows("600000.SH", raw, [])
+    assert df.iloc[0]["is_limit_up"] == 1
+    # 盘中开过板（high > close）不算
+    raw2 = [_raw("2024-01-03", 11.0, 10.0, high=11.2, low=10.5, pct="10.0")]
+    df2 = B.build_rows("600000.SH", raw2, [])
+    assert df2.iloc[0]["is_limit_up"] == 0
+
+
+def test_build_rows_st_uses_5pct_band():
+    # 主板 ST：10.00 -> 10.50 涨停（5%）
+    raw = [_raw("2024-01-02", 10.5, 10.0, is_st="1", high=10.5, low=10.0, pct="5.0")]
+    df = B.build_rows("600000.SH", raw, [])
+    assert df.iloc[0]["is_limit_up"] == 1
+
+
+# ---------------------------------------------------------------- 幂等与断点
+@pytest.fixture()
+def con(tmp_path):
+    c = connect(tmp_path / "t.db")
+    ensure_schema(c)
+    B.ensure_aux(c)
+    yield c
+    c.close()
+
+
+def _df():
+    raw = [_raw("2024-01-02", 5.9002, 5.9181, pct="-0.3")]
+    return B.build_rows("600000.SH", raw, [])
+
+
+def test_landing_writes_per_row_as_of(con):
+    Landing(con).write(_df(), "stock_daily")
+    as_of = con.execute("SELECT as_of FROM stock_daily WHERE code='600000.SH'").fetchone()[0]
+    assert as_of == "2024-01-02 15:30:00"
+
+
+def test_rerun_is_idempotent(con):
+    lander = Landing(con)
+    lander.write(_df(), "stock_daily")
+    lander.write(_df(), "stock_daily")
+    assert con.execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0] == 1
+
+
+def test_resume_skips_done_codes(con):
+    B.mark(con, "600000.SH", "done", 1, 0.1, None)
+    assert "600000.SH" in B.load_done(con)
+    assert "000001.SZ" not in B.load_done(con)
+
+
+def test_mark_failed_records_error(con):
+    B.mark(con, "600000.SH", "failed", 0, 0.2, "timeout")
+    row = con.execute("SELECT status,error FROM backfill_state WHERE code='600000.SH'").fetchone()
+    assert row[0] == "failed"
+    assert "timeout" in row[1]
