@@ -76,6 +76,13 @@ def cost_sensitivity(
         None,
     )
     base_value = base["metric"] if base else None
+    worst = next(
+        (r for r in rows if r["slippage_bps"] == 20.0 and r["commission_multiplier"] == 2.0),
+        None,
+    )
+    worst_value = worst["metric"] if worst else None
+    base_positive = base_value is not None and base_value > 0
+    survives = bool(base_positive and worst_value is not None and worst_value > 0)
     death = None
     for row in sorted(rows, key=lambda r: (r["commission_multiplier"], r["slippage_bps"])):
         if row["metric"] is not None and base_value is not None and row["metric"] <= 0 < base_value:
@@ -94,6 +101,15 @@ def cost_sensitivity(
         },
         "rows": rows,
         "base": base_value,
+        "base_positive": base_positive,
+        "worst_case": {
+            "slippage_bps": 20.0,
+            "commission_multiplier": 2.0,
+            "metric": worst_value,
+        },
+        # 成本门槛的口径：基准档为正，且最苛刻档（20bps、2x 佣金）仍为正。
+        # 「全程为负、没有死亡点」不算通过成本检查。
+        "survives": survives,
         "death": death,
         "max_drawdown_in_metric": (
             max(r["metric"] for r in rows if r["metric"] is not None)

@@ -76,6 +76,18 @@ def multiple_testing_for_results(
     mt["p_value_side"] = "two-sided"
     mt["tested_n"] = len(results)
     mt["expected_false_positives"] = round(len(results) * alpha, 6)
+    mt["expected_false_positives_note"] = (
+        "m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，"
+        "不是 7 个拒绝里约有 0.5 个是错的"
+    )
+    mt["dependence"] = {
+        "assumption": "approximate",
+        "reason": (
+            "10 个配置高度相关（同一份数据、同一信号族的嵌套参数），"
+            "BH 只在独立或 PRDS 下严格控 FDR，因此 BH 结果视为近似"
+        ),
+        "safe_rule": "Bonferroni 在任意相关结构下都有效；两者都拒绝才认定为真",
+    }
     return mt
 
 
@@ -157,14 +169,15 @@ def _score_robustness(
     score = 0
     notes = []
     fragile = robustness.get("fragile_params") or []
-    if not fragile:
-        score += 1
-        if robustness.get("base") is not None and robustness["base"] <= 0:
-            notes.append("参数扰动无「由正转负」断裂（但基准本身为负）")
-        else:
-            notes.append("参数扰动无脆弱项")
-    else:
+    base = robustness.get("base")
+    if fragile:
         notes.append(f"脆弱参数: {', '.join(fragile)}")
+    elif base is not None and base <= 0:
+        # 「不会由正转负」对一个本来就全负的策略是空洞的，不能当优点计分。
+        notes.append("参数扰动无「由正转负」断裂（但基准本身为负，不计分）")
+    else:
+        score += 1
+        notes.append("参数扰动无脆弱项")
     time = robustness.get("time") or {}
     share = time.get("best_year_share_of_gain")
     if share is not None and share <= 0.6 and time.get("positive_years", 0) >= 2:
@@ -188,7 +201,14 @@ def _score_robustness(
             notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著超过随机）")
     if cost and cost.get("death") is not None:
         notes.append(f"死亡成本: {cost['death']['slippage_bps']}bps")
+    elif cost and cost.get("survives") is False:
+        worst = (cost.get("worst_case") or {}).get("metric")
+        notes.append(f"成本门槛未过（20bps/2x 年化 {_pct_or_dash(worst)}）")
     return min(score, 3), "；".join(notes)
+
+
+def _pct_or_dash(value: float | None) -> str:
+    return "—" if value is None else f"{value * 100:.2f}%"
 
 
 def credibility(
@@ -281,7 +301,7 @@ def verdict(
             and not rob.get("fragile_params")
             and bench
             and (bench.get("percentile") or 0) >= 0.95
-            and cost.get("death") is None
+            and _cost_survives(cost)
             and su_positive
         ):
             overturned.append(r)
@@ -313,6 +333,20 @@ def verdict(
     }
 
 
+def _cost_survives(cost: dict | None) -> bool:
+    """成本门槛：基准档为正且最苛刻档（20bps、2x 佣金）仍为正。
+
+    旧口径是 ``death is None``，会把「全程为负、只是没有由正转负」的策略误判为
+    通过成本检查。``survives`` 由 ``costs.cost_sensitivity`` 直接给出；缺失时退回
+    旧口径以兼容旧 payload。
+    """
+    if not cost:
+        return False
+    if "survives" in cost:
+        return bool(cost["survives"])
+    return cost.get("death") is None
+
+
 def checks() -> dict:
     """报告里必须显式列出的两项排除检查。"""
     return {
@@ -321,6 +355,8 @@ def checks() -> dict:
             "side": "双侧",
             "overlap": "窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）",
             "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
+            "dependence": "10 个配置高度相关，BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
+            "expected_fp": "m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」",
         },
         "lookahead": {
             "signal": "信号在 T 收盘后生成，StoreView.as_of=T，越界抛 FutureDataError",
