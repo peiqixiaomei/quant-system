@@ -4,8 +4,8 @@ PR: https://github.com/peiqixiaomei/quant-system/pull/17
 Branch: `feat/backend-api-gaps`
 Commits（rebase 到 master `29cdd83` 后）：`74c4e7a`（实现/契约/迁移/测试）、
 `1bdd7fb`（DDL/数据字典同步）、`736ae6e`（/pnl 按估值日重放 + FIFO 口径返工）、
-`<rebase-resolution SHA>`（契约并入 v0.7.0，见 PR head）。
-CI: `test (3.11)` / `test (3.12)` 见 PR checks；本地 `pytest` 757 passed。
+`bdbb28b`（契约并入 v0.7.0）、`73efc1a`（data-dictionary 统一 v0.7，当前 head）。
+CI: `test (3.11)` pass、`test (3.12)` pass；本地 `pytest` 757 passed；PR MERGEABLE。
 
 ## 1. GET /paper/accounts/{id}/pnl
 改动：`backend/app/main.py`、`backend/app/business.py`、`backend/app/db.py`、`paper/ledger.py`（仅日期相关）、`tests/backend/test_paper_api.py`。
@@ -142,7 +142,21 @@ FIFO：卖出 100 股来自 10 元批次，成本 1005.01
 | GET /paper/accounts/{id}/orders | `PaperAccountDetail`（account/orders/trades/positions）；`PaperOrder` 用 order_date/fill_date | `business.account_orders()` 同字段 | 已对齐 |
 | GET /paper/accounts/{id}/pnl | `PaperPnl`（12 字段）+ `PaperPnlPosition`（6 字段） | `business.account_pnl()` 同字段 | 新增并对齐 |
 
-版本：`info.version: 0.4.0 -> 0.5.0`。CHANGELOG 记录新增路由、`seed_rows`、分页参数、`total/limit/offset`、`PaperPnl`、`LatestTradeDate`、`PaperOrder` 日期语义变更与版本号。
+版本：v0.5 为分支内草稿，rebase 到 master（v0.6 已含 `/reports`）后并入并发布为
+`info.version: 0.7.0`。CHANGELOG 保留 master 全史（v0.7 摘要 + v0.6 原样 + 一份 v0.5
+实体段 + v0.4 及更早），记录新增路由、`seed_rows`、分页参数、`total/limit/offset`、
+`PaperPnl`、`LatestTradeDate`、`PaperOrder` 日期语义变更与版本号。
+
+rebase 冲突解决清单：
+- `contracts/openapi.yaml`：info 取 0.7.0 + v0.6/v0.7 合并说明；paths 取并集
+  （`/reports`、`/reports/{date}` + `/paper/accounts/{id}/pnl`）；schemas 取并集
+  （`Report*` + 返工后的 `PaperPnl*`）。
+- `contracts/CHANGELOG.md`：保留 master 全史；删掉「v0.5 由 B5 占用」占位，换成一份
+  v0.5 实体段；顶部加 v0.7 摘要；v0.6 段不动。
+- `backend/app/main.py`：自动合并，`/reports` 与 `/paper/accounts/{id}/pnl` 两边都保留。
+- `contracts/db-schema.sql` / `contracts/data-dictionary.md`：以 master 现状为底，
+  接上 v0.5 的 `paper_order` DDL 与 G13（统一记为 v0.7）。
+- 无语义冲突：master 的 `/reports` 与本次分页、`/pnl` 逻辑互不依赖。
 
 ## 5. paper_order 拆分 order_date / fill_date
 改动：`contracts/db-schema.sql`、`paper/migrations.py`、`paper/store.py`、`paper/ledger.py`、`paper/broker.py`、`paper/verify.py`、`tests/paper/test_migrations.py`、`tests/paper/conftest.py`、`tests/risk/test_gate.py`。
@@ -157,10 +171,12 @@ FIFO：卖出 100 股来自 10 元批次，成本 1005.01
 - `paper/**` 仅改日期相关：查询/写入字段、T+1 判定用 `fill_date`、FIFO 排序用 `fill_date`；未重构其他逻辑。
 
 ## 测试与 CI
-- 基线（master `d7f910a`）：`642 passed`（`pytest -o addopts='' -q`，无失败）。
-- 改动后：`665 passed, 1 warning`（同样命令，warning 为既有 Starlette/httpx 弃用提示）。
+- rebase 前基线（分支起点 master `d7f910a`）：`642 passed`。
+- rebase 目标 master `29cdd83`（含 #18~#25）：rebase 后全仓 `757 passed, 1 warning`
+  （`pytest -o addopts='' -q`，无失败；warning 为既有 Starlette/httpx 弃用提示），
+  高于架构指挥给的 730 基线。
 - `ruff check .`：All checks passed。
-- PR #17：`test (3.11)` pass（1m17s）、`test (3.12)` pass（1m44s），mergeable。
+- PR #17：head `73efc1a`，`test (3.11)` pass、`test (3.12)` pass，MERGEABLE。
 
 ## 剩余
 无代码阻塞项；PR 等待 owner 决定合并。
