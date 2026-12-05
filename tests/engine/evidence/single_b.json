@@ -1,0 +1,28 @@
+{
+  "mode": "single",
+  "signal": "demo_rotation",
+  "start": "2021-01-04",
+  "end": "2026-12-04",
+  "metrics": {
+    "total_return": -0.77749,
+    "annual_return": -0.232093,
+    "sharpe": -0.501715,
+    "max_drawdown": 0.900058,
+    "win_rate": 0.428571,
+    "profit_loss_ratio": 0.996713,
+    "turnover": 127.72833,
+    "n_periods": 1435,
+    "n_trades": 357
+  },
+  "trades": 705,
+  "rejected": 11,
+  "signal_rows": 10693,
+  "data_version": {
+    "rows": 207401,
+    "codes": 147,
+    "first_date": "2021-01-04",
+    "last_date": "2026-12-04",
+    "sha256": "b9beb507bcd5a51a37c0d1ae291b3f1a9ed448f1155e29834a484b3c90b3b6c5"
+  },
+  "fingerprint": "a57ddac7855aa96fb0acd19166207579962987a7d8b773675e4e9b79d08bcb85"
+}
