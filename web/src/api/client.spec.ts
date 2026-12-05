@@ -73,4 +73,37 @@ describe('api client', () => {
     const url = vi.mocked(fetch).mock.calls[0][0] as string
     expect(url).toContain('/api/paper/accounts/a1/orders')
   })
+
+  it('paperPnl 带 date 时传参，缺省不传 date', async () => {
+    mockFetch({ account_id: 'a1', positions: [], missing_closes: [] })
+    await api.paperPnl('a1', '2026-12-04')
+    expect(vi.mocked(fetch).mock.calls[0][0] as string).toContain('/api/paper/accounts/a1/pnl?date=2026-12-04')
+
+    await api.paperPnl('a1')
+    expect(vi.mocked(fetch).mock.calls[1][0] as string).not.toContain('date=')
+  })
+
+  it('latestTradeDate 走 /market/latest-trade-date', async () => {
+    mockFetch({ trade_date: null, has_data: false, is_closed: false, as_of: null, source: 'db' })
+    const r = await api.latestTradeDate()
+    expect(vi.mocked(fetch).mock.calls[0][0] as string).toContain('/api/market/latest-trade-date')
+    expect(r.has_data).toBe(false)
+  })
+
+  it('daily 分页：limit=null 不传 limit，offset 传参', async () => {
+    mockFetch({ code: '600000.SH', count: 0, total: 0, limit: null, offset: 0, source: 'db', rows: [] })
+    await api.daily('600000.SH', { limit: null, offset: 200 })
+    const url = vi.mocked(fetch).mock.calls[0][0] as string
+    expect(url).toContain('offset=200')
+    expect(url).not.toContain('limit=')
+  })
+
+  it('reports 带 report_type，report 走 /reports/{date}', async () => {
+    mockFetch({ count: 0, source: 'missing', store: 'x', disclaimer: 'd', reports: [] })
+    await api.reports({ report_type: 'research' })
+    expect(vi.mocked(fetch).mock.calls[0][0] as string).toContain('/api/reports?report_type=research')
+
+    await api.report('2026-12-04')
+    expect(vi.mocked(fetch).mock.calls[1][0] as string).toContain('/api/reports/2026-12-04')
+  })
 })

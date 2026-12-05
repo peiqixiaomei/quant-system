@@ -71,9 +71,28 @@ export interface DailyRow {
 
 export interface DailyResponse {
   code: string
+  /** 本次返回行数（分页后） */
   count: number
+  /** 过滤条件下总行数（不受 limit/offset 影响） */
+  total: number
+  /** 生效的 limit；不分页时为 null */
+  limit: number | null
+  /** 生效的 offset；默认 0 */
+  offset: number
   source: string
   rows: DailyRow[]
+}
+
+/** GET /market/latest-trade-date（契约 v0.7 LatestTradeDate）。 */
+export interface LatestTradeDate {
+  /** 库空时为 null */
+  trade_date: string | null
+  /** false 表示库空，前端走空态 */
+  has_data: boolean
+  /** 该日最晚 as_of 是否 >= 15:00；无 as_of 时为 false */
+  is_closed: boolean
+  as_of: string | null
+  source: string
 }
 
 /* ------------------------------------------------------------ /signals/{id}/run */
@@ -142,6 +161,11 @@ export interface PaperAccount {
   created_at: string
 }
 
+/**
+ * 委托行（契约 v0.8 PaperOrder）。语义随状态变化：
+ * `order_date` 是决策日（永不改写），`fill_date` 是成交日（pending/rejected 为 null）。
+ * v0.8 起不再有 trade_date 字段。
+ */
 export interface PaperOrder {
   order_id: string
   account_id: string
@@ -150,7 +174,8 @@ export interface PaperOrder {
   qty: number
   price: number
   status: string
-  trade_date: string
+  order_date: string | null
+  fill_date: string | null
   created_at: string
 }
 
@@ -166,6 +191,80 @@ export interface PaperOrdersResponse {
   orders: PaperOrder[]
   trades: PaperOrder[]
   positions: PaperPosition[]
+}
+
+/** 盈亏持仓明细（FIFO 口径，契约 v0.7 PaperPnlPosition）。 */
+export interface PaperPnlPosition {
+  code: string
+  qty: number
+  /** FIFO 剩余批次加权单位成本（含买入费用） */
+  avg_cost: number
+  /** FIFO 剩余批次总成本（含买入费用） */
+  cost_basis: number
+  /** 估值收盘价；缺行情时退回成本 */
+  close: number
+  market_value: number
+  unrealized_pnl: number
+}
+
+/**
+ * GET /paper/accounts/{id}/pnl（契约 v0.7 PaperPnl）。
+ * 数值全部由后端重算，前端只格式化展示。
+ */
+export interface PaperPnl {
+  account_id: string
+  as_of: string
+  cash: number
+  market_value: number
+  total_assets: number
+  realized_pnl: number
+  unrealized_pnl: number
+  total_pnl: number
+  /** total_assets / initial_cash - 1 */
+  total_return: number
+  initial_cash: number
+  positions: PaperPnlPosition[]
+  /** 缺收盘价的持仓代码；这些持仓按成本估值 */
+  missing_closes: string[]
+}
+
+/* ------------------------------------------------------------------- /reports */
+
+export type ReportType = 'daily_review' | 'research'
+
+/**
+ * report 表行（契约 v0.6 Report）。
+ * content 键随 report_type 不同，前端原样展示，不做计算。
+ */
+export interface Report {
+  trade_date: string
+  report_type: ReportType
+  schema_version: string
+  data_as_of: string
+  has_data: boolean
+  disclaimer: string
+  content: Record<string, unknown>
+  markdown: string
+  generated_at: string
+}
+
+/** GET /reports/{date}（契约 ReportBundle）；source=missing 是空态而非错误。 */
+export interface ReportBundle {
+  trade_date: string
+  count: number
+  source: 'db' | 'missing'
+  store: string
+  disclaimer: string
+  reports: Report[]
+}
+
+/** GET /reports（契约 ReportList）。 */
+export interface ReportList {
+  count: number
+  source: 'db' | 'missing'
+  store: string
+  disclaimer: string
+  reports: Report[]
 }
 
 /** 11 档顺序（后端 buckets.py BUCKETS 的顺序，前端只做展示排序） */
