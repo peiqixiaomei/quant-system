@@ -242,6 +242,9 @@ def newey_west_se(values: Sequence[float], lags: int | None = None) -> dict:
         cov = sum(err[t] * err[t - lag] for t in range(lag, n)) / denom
         s += 2.0 * w * cov
     var = s / n
+    # 严格常数序列的残差只剩浮点噪声（如 0.01 的二进制表示），方差应为 0。
+    if all(x == xs[0] for x in xs):
+        var = 0.0
     # 数值噪声可能让 HAC 方差略为负；截到 0 并保留原始值便于诊断。
     se = math.sqrt(max(0.0, var))
     return {"n": n, "mean": mean, "se": se, "lags": lags, "hac_var": var}
