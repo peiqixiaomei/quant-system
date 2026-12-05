@@ -106,3 +106,99 @@ def test_coverage_banner_softens_wording_when_growth_board_is_covered():
     )
     assert "成长板块覆盖仍然有限" in banner
     assert "完全缺席" not in banner
+
+
+def _render_sample_section(monkeypatch, sample_overrides: dict) -> str:
+    """Render the report with a stubbed sample block and return section 2."""
+    import research.report as report
+
+    results = _report_inputs()
+    results["sample"].update(sample_overrides)
+    text = report.render_report(results)
+    start = text.index("## 2. 数据与样本")
+    end = text.index("## 3. 方法论")
+    return text[start:end]
+
+
+def _render_limits_section(sample_overrides: dict) -> str:
+    """Render the report and return the sample-limitations section."""
+    import research.report as report
+
+    results = _report_inputs()
+    results["sample"].update(sample_overrides)
+    text = report.render_report(results)
+    start = text.index("## 5. 样本局限")
+    end = text.index("## 6. 复现命令")
+    return text[start:end]
+
+
+def _report_inputs() -> dict:
+    return {
+        "generated_at": "2026-12-05T00:00:00",
+        "snapshot": {
+            "path": "/tmp/snap.db",
+            "rows": 100,
+            "codes": 3,
+            "start": "2020-09-30",
+            "end": "2026-12-04",
+            "mtime": "2026-12-05T00:00:00",
+            "sha256": "deadbeef",
+            "size_bytes": 1024,
+        },
+        "market": {"as_of": "2026-12-04", "rows": 100, "codes": 3},
+        "config": {},
+        "split": {
+            "train_start": "2020-09-30",
+            "train_end": "2024-10-10",
+            "train_days": 1,
+            "test_start": "2024-10-11",
+            "test_end": "2026-12-04",
+            "test_days": 1,
+            "cut": "2024-10-11",
+        },
+        "label_stats": {
+            "rebalance_dates_total": 1,
+            "rebalance_sections": 1,
+            "mean_pool": 3.0,
+            "mean_labeled": 3.0,
+            "drop_ratio": 0.0,
+        },
+        "sample": {
+            "boards": {"SZ main": 3},
+            "pool_codes": 3,
+            "pool_boards": {"SZ main": 3},
+            "st_null_rows": 0,
+            "all_null_st_codes": 0,
+            "all_null_st_boards": {},
+            "ended_early": 0,
+            "ended_last_st": {"st": 0, "normal": 0, "unknown": 0},
+        },
+        "industry_coverage": 3,
+        "industry_sectors": 1,
+        "factors": {},
+        "st_event_study": {"summary": {"n_events": 0, "by_event": {}}, "events": []},
+    }
+
+
+def test_sample_section_drops_st_line_when_nothing_was_excluded():
+    section = _render_sample_section(None, {})
+    assert "全 NULL 被排除" not in section
+    assert "板块构成 " not in section
+    limits = _render_limits_section({})
+    assert "行 NULL" not in limits
+
+
+def test_sample_section_keeps_st_line_when_something_was_excluded():
+    section = _render_sample_section(
+        None,
+        {
+            "st_null_rows": 500,
+            "all_null_st_codes": 2,
+            "all_null_st_boards": {"SZ main": 2},
+        },
+    )
+    assert "全 NULL 被排除 2 只，板块构成 深市主板 2 只" in section
+    limits = _render_limits_section(
+        {"st_null_rows": 500, "all_null_st_codes": 2}
+    )
+    assert "500 行 NULL" in limits

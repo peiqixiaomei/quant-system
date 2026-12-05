@@ -447,8 +447,14 @@ def render_report(results: dict[str, Any]) -> str:
         f"科创板 {sample['boards'].get('STAR', 0)} 只",
         f"- 合格池（全样本至少一天合格）{sample['pool_codes']} 只："
         f"{_boards(sample['pool_boards'])}",
-        f"- `is_st` 全 NULL 被排除 {sample['all_null_st_codes']} 只，板块构成 "
-        f"{_boards(sample['all_null_st_boards'])}",
+        *(
+            [
+                f"- `is_st` 全 NULL 被排除 {sample['all_null_st_codes']} 只，板块构成 "
+                f"{_boards(sample['all_null_st_boards'])}"
+            ]
+            if sample["all_null_st_codes"]
+            else []
+        ),
         f"- 数据在 {snap['end']} 前中断 {sample['ended_early']} 只，"
         f"最后观测 ST 状态：ST {sample['ended_last_st']['st']} 只、"
         f"正常 {sample['ended_last_st']['normal']} 只、"
@@ -537,8 +543,15 @@ def render_report(results: dict[str, Any]) -> str:
             "- 规模中性化使用**推导的流通市值**（`volume/(turnover/100) * close/adj_factor`），"
             "推导值有噪声、增发/解禁会跳变；行业版本使用当前行业快照，存在前视；"
             "`log(amount)` 版本只是流动性代理。",
-            f"- `is_st` 有 {sample['st_null_rows']:,} 行 NULL、"
-            f"{sample['all_null_st_codes']} 只全 NULL；ST 结论只覆盖有历史的部分。",
+            *(
+                [
+                    f"- `is_st` 有 {sample['st_null_rows']:,} 行 NULL、"
+                    f"{sample['all_null_st_codes']} 只全 NULL；"
+                    "ST 结论只覆盖有历史的部分。"
+                ]
+                if sample["st_null_rows"] or sample["all_null_st_codes"]
+                else []
+            ),
             f"- {snap['start']} 是库内左截断起点，上市满 60 日按库内首行推算，"
             "不是真实上市日。",
             "",
