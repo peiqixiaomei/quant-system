@@ -61,9 +61,25 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     return con
 
 
+# 契约演进新增列：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列，
+# 这里按 (表, 列, 类型) 幂等 ALTER，避免旧库缺列导致 UPSERT 报错。
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("stock_daily", "is_st", "BOOLEAN"),
+)
+
+
+def _ensure_added_columns(con: sqlite3.Connection) -> None:
+    for table, column, ddl_type in _ADDED_COLUMNS:
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}")
+            log.info("schema: ALTER TABLE %s ADD COLUMN %s %s", table, column, ddl_type)
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
-    """执行契约 DDL（只读引用 contracts/db-schema.sql）。"""
+    """执行契约 DDL（只读引用 contracts/db-schema.sql），并为旧库补契约新增列。"""
     con.executescript(CONTRACT_SCHEMA.read_text(encoding="utf-8"))
+    _ensure_added_columns(con)
     con.commit()
 
 

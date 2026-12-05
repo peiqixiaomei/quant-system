@@ -1,6 +1,7 @@
-# canonical 库组装与校验（数据平台 / B1 · T9/T11）
+# canonical 库组装与校验（数据平台 / B1 · T9/T11/T14）
 
-> 契约：`contracts/db-schema.sql` v0.2（T11 起含 `stock_meta` / `stock_industry`）。
+> 契约：`contracts/db-schema.sql` v0.3（T11 起含 `stock_meta` / `stock_industry`；
+> T14 起 `stock_daily` 含逐日 `is_st`）。
 > 目标库：`C:/Users/qiaozhilaoge/orca/quant-data/quant.db`（SQLite WAL，不入 git）。
 > 源库（只读）：`C:/Users/qiaozhilaoge/orca/workspaces/quant-system/m1-t3-landing/data/quant.db`（T3 迁移结果，四表）。
 > 主数据源（只读）：`D:/codefile/Codex/ai-hub/backend/data/app-market.db`（旧库，ST/行业）。
@@ -10,7 +11,7 @@
 
 | 表 | 来源 | 口径 | 写入规则 |
 | --- | --- | --- | --- |
-| `stock_daily` | canonical 库自身（T5 Baostock 前复权） | `adjustflag=2` 前复权，后台 `--resume` 持续回填 | **组装默认不碰**；仅 `--include-stock-daily` 时按主键 `INSERT OR IGNORE` 补缺，绝不覆盖 |
+| `stock_daily` | canonical 库自身（T5 Baostock 前复权） | `adjustflag=2` 前复权，后台 `--resume` 持续回填；`is_st` 为 Baostock `isST` 逐日标记 | **组装默认不碰**；仅 `--include-stock-daily` 时按主键 `INSERT OR IGNORE` 补缺，绝不覆盖 |
 | `limit_up_pool` | T3 库 | 涨停/跌停/炸板池，`limit_type ∈ up/down/break` | 主键 `(code, trade_date)`，`INSERT OR IGNORE` |
 | `fund_flow` | T3 库 | 主力净流入 | 主键 `(code, trade_date)`，`INSERT OR IGNORE` |
 | `sector_daily` | T3 库 | 同花顺概念/行业板块日线 | 主键 `(sector_code, trade_date)`，`INSERT OR IGNORE` |
@@ -154,11 +155,60 @@ TOTAL                    0     10352
   以减少锁竞争；
 - 组装**从不 DROP**，也不删除目标库已有行（`lhb_seat` 只替换源中出现的业务键）。
 
-## 6. 已知缺口（对应契约 v0.2 的 G11 / G12）
+## 6. 逐日 ST 历史（`stock_daily.is_st`，契约 v0.3 / T14）
 
-- **G11 — `stock_meta.is_st` 只有当前快照**：旧库 `st_stock_universe` 只保留最新状态，
-  没有历史 ST 起止日期。按快照落地后，**回测存在前视风险**：用今日 ST 标记判定历史某日是否 ST，
-  会把「后来才 ST」的股票从历史信号里剔掉。回测必须显式声明该假设，或 `exclude_st=false` 并说明。
+### 6.1 列语义
+
+`stock_daily.is_st BOOLEAN`：该股该交易日是否 ST/*ST，来源 Baostock 日线响应的 `isST`
+字段（`data/backfill/backfill.py:build_rows` 早已取到，T14 才落库）。逐日、无前视偏差。
+
+- 停牌日不落 `stock_daily`（与价格口径一致），这些日期的 ST 状态由信号侧降级到快照；
+- 源未返回 `isST` 时写 `NULL`，不臆造为 0；
+- `stock_meta.is_st` 保留，语义收窄为「最新状态」，仅作后备。
+
+### 6.2 重采已有行（`--restamp-st`）
+
+已回填的股票缺该列，用轻量接口重采（只拉 `date,tradestatus,isST`，不拉价格，
+避免复权基准漂移），只 `UPDATE is_st`：
+
+```bash
+# 先校验再写：verify 默认取前 3 只，全字段逐位比对，有差异立即中止
+python -m data.backfill.backfill --db <库> --restamp-st \
+  --restamp-codes 000010.SZ 000056.SZ 600000.SH \
+  --restamp-verify 000010.SZ 000056.SZ 600000.SH
+
+# 覆盖率
+python -m data.backfill.backfill --db <库> --stamp-progress
+```
+
+- 一致性校验用完整 `build_rows`（前复权 + 复权事件）重算并与库中
+  `open/high/low/close/pre_close/volume/amount/pct_chg/turnover/adj_factor/
+  is_limit_up/is_limit_down/as_of` 逐列比对，`is_st` 除外；差异即 `aborted=true`，不写任何行。
+- 全量重采（771 只）由 B0 另行调度，本任务只验证 5 只。
+
+### 6.3 实测（2026-12-05，5 只样本）
+
+| 代码 | 行数 | `is_st=1` 行 | 首次 ST 日 | 快照 `stock_meta.is_st` |
+| --- | --- | --- | --- | --- |
+| 000010.SZ | 1495 | 147 | 2026-04-30 | 1 |
+| 000056.SZ | 1495 | 150 | 2026-04-27 | 1 |
+| 600000.SH | 1496 | 0 | — | 0 |
+| 000001.SZ | 1496 | 0 | — | 0 |
+| 300750.SZ | 1496 | 0 | — | 0 |
+
+一致性校验：3 只（000010.SZ / 000056.SZ / 600000.SH）重采前后除 `is_st` 外全部列逐位相同，
+`diffs=[]`，`aborted=false`。
+
+canonical 主库（`C:/Users/qiaozhilaoge/orca/quant-data/quant.db`，2026-12-05）：
+1,064,264 行 / 771 只，**尚未重采**，`--stamp-progress` 显示 `is_st_column=false`
+（列会在首次 `--restamp-st` 时由 `ensure_schema()` 幂等 `ALTER` 补上）。
+样本内 49 只快照 ST 股共 66,110 行待重采。
+
+## 7. 已知缺口（对应契约 v0.3 的 G11 / G12）
+
+- ~~**G11 — `stock_meta.is_st` 只有当前快照**~~ **v0.3 已修复**：`stock_daily.is_st` 提供
+  逐日历史，信号优先读它，`stock_meta.is_st` 降级为后备。历史 ST 无数据的日期
+  （未重采/停牌）仍降级快照，meta 里 `st_source` 区分 `stock_daily.is_st` 与 `stock_meta`。
 - **G12 — `stock_industry` 只有当前快照、覆盖 94.3%**：5,025/5,327 只有一级行业映射，缺 302 只
   （多为新股/退市/改名）。缺映射的股票在 `scope=sector` 下被跳过（不参与同行业比较）；
   行业变更极少，前视风险低，但退市/改名股票的归属可能失真。

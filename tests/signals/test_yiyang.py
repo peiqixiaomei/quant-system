@@ -203,3 +203,34 @@ def test_advanced_all_three(make_db, dates):
     assert len(base.results) == 1
     assert len(adv.results) == 1
     assert "进阶:" in adv.results[0].reason
+
+
+def test_st_history_overrides_snapshot(make_db, dates):
+    """快照 ST 但当日历史 is_st=0：不剔除；st_source 标历史。"""
+    def build(b):
+        ds = _base_series(b, "600001.SH", dates, n=130)
+        _breakout(b, "600001.SH", ds[-1])
+
+    path = make_db(build)
+    _add_st_table(path, ["600001"])
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE stock_daily SET is_st=0")
+    conn.commit()
+    conn.close()
+    run = YiyangChuansixian().run(open_view(path, dates[-1]), dates[-1], {"min_float_mv": 0})
+    assert len(run.results) == 1
+    assert run.meta["st_source"] == "stock_daily.is_st"
+
+
+def test_st_falls_back_to_snapshot_when_no_history(make_db, dates):
+    """is_st 全 NULL（未重采）：降级 stock_meta 快照，行为与旧版一致。"""
+    def build(b):
+        ds = _base_series(b, "600001.SH", dates, n=130)
+        _breakout(b, "600001.SH", ds[-1])
+
+    path = make_db(build)
+    _add_st_table(path, ["600001"])
+    run = YiyangChuansixian().run(open_view(path, dates[-1]), dates[-1], {"min_float_mv": 0})
+    assert run.results == []
+    assert run.meta["st_source"] == "stock_meta"
+    assert run.meta["skipped"]["st"] == 1

@@ -207,11 +207,12 @@ class MarketView:
         }
 
     # ------------------------------------------------------------ 其它
-    def is_st(self, code: str) -> bool | None:
-        """ST 判定；无 ST 数据源时返回 None（未知）。"""
+    def is_st(self, code: str, date: str | None = None) -> bool | None:
+        """ST 判定：``date`` 当日历史标记优先（``stock_daily.is_st``），
+        无历史时降级快照；两者都没有返回 None（未知）。"""
         if not self.aux.has_st:
             return None
-        return code.split(".")[0] in self.aux.st_codes
+        return self.aux.is_st(code, date if date is not None else self.as_of)
 
     def industry_of(self, code: str) -> str | None:
         """行业代码；无行业数据源时返回 None。"""

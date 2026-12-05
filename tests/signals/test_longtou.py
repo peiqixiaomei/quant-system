@@ -183,3 +183,42 @@ def test_scope_market_requires_max_board(make_db, dates):
     run = LongtouShouyin().run(view, dates[-1], {"scope": "market"})
     assert run.results == []
     assert run.meta["skipped"]["not_leader"] >= 1
+
+
+def test_st_uses_history_not_snapshot(make_db, dates):
+    """历史逐日 ST 优先：快照标 ST，但首阴当日历史未 ST -> 不剔除（消除前视偏差）。"""
+    def build(b):
+        _board_then_yin(b, "600001.SH", dates)
+        b.flat_days("600002.SH", dates[-1:])
+
+    path = make_db(build)
+    # 快照说它是 ST（今天的状态），但历史该日 is_st=0
+    _add_st_table(path, ["600001"])
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE stock_daily SET is_st=0")
+    conn.commit()
+    conn.close()
+    view = open_view(path, dates[-1])
+    run = LongtouShouyin().run(view, dates[-1], {"exclude_st": True})
+    assert len(run.results) == 1
+    assert run.meta["st_source"] == "stock_daily.is_st"
+    assert run.meta["st_snapshot_source"] == "stock_meta"
+    assert run.meta["skipped"]["st"] == 0
+
+
+def test_st_history_excludes_when_st_on_date(make_db, dates):
+    """首阴当日历史 is_st=1 -> 剔除。"""
+    def build(b):
+        _board_then_yin(b, "600001.SH", dates)
+        b.flat_days("600002.SH", dates[-1:])
+
+    path = make_db(build)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE stock_daily SET is_st=0")
+    conn.execute("UPDATE stock_daily SET is_st=1 WHERE code='600001.SH' AND trade_date=?",
+                 (dates[-1],))
+    conn.commit()
+    conn.close()
+    run = LongtouShouyin().run(open_view(path, dates[-1]), dates[-1], {"exclude_st": True})
+    assert run.results == []
+    assert run.meta["skipped"]["st"] == 1

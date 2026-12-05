@@ -11,7 +11,8 @@ CREATE TABLE stock_daily (
   code TEXT NOT NULL, trade_date DATE NOT NULL,
   open REAL, high REAL, low REAL, close REAL, pre_close REAL,
   volume BIGINT, amount REAL, pct_chg REAL, turnover REAL, adj_factor REAL,
-  is_limit_up BOOLEAN, is_limit_down BOOLEAN, as_of TIMESTAMP NOT NULL,
+  is_limit_up BOOLEAN, is_limit_down BOOLEAN, is_st BOOLEAN,
+  as_of TIMESTAMP NOT NULL,
   PRIMARY KEY (code, trade_date)
 );
 CREATE TABLE limit_up_pool (
@@ -41,15 +42,16 @@ class Builder:
         pct_chg: float | None = None,
         turnover: float | None = None,
         is_limit_down: int = 0,
+        is_st: int | None = None,
     ) -> "Builder":
         if pct_chg is None and pre_close:
             pct_chg = (close / pre_close - 1) * 100
         self.conn.execute(
-            "INSERT INTO stock_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO stock_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 code, date, open_, high if high is not None else max(open_, close),
                 low if low is not None else min(open_, close), close, pre_close,
-                volume, None, pct_chg, turnover, None, 0, is_limit_down,
+                volume, None, pct_chg, turnover, None, 0, is_limit_down, is_st,
                 f"{date} 15:30:00",
             ),
         )

@@ -155,3 +155,34 @@ def test_signal_as_of_violation_propagates(store):
         # 直接喂给信号一个未来 as_of 的视图，信号内部 guard_as_of 必须拒绝
         sig = get_signal("yiyang_chuansixian")
         sig.run(view, DATES[2], {"min_listed_days": 0})
+
+
+def test_store_view_is_st_uses_history_by_date(tmp_path):
+    """StoreView.is_st 按 view 决策日查历史 ST，而不是快照集合。"""
+    from signals.auxdata import Aux
+
+    p = tmp_path / "q.db"
+    _build_db(p)
+    conn = sqlite3.connect(str(p))
+    conn.execute("ALTER TABLE stock_daily ADD COLUMN is_st BOOLEAN")
+    conn.execute("UPDATE stock_daily SET is_st=0")
+    conn.execute("UPDATE stock_daily SET is_st=1 WHERE code='600000.SH' AND trade_date=?",
+                 (DATES[2],))
+    conn.commit()
+    conn.close()
+
+    s = DataStore.from_db(p)
+    pool = LimitUpPool.from_db(p)
+    aux = Aux(st_codes={"600000"}, st_source="stock_meta",
+              st_snapshot_source="stock_meta")
+    from signals.auxdata import load_aux
+    conn = sqlite3.connect(str(p))
+    aux = load_aux(conn)
+    conn.close()
+
+    view = StoreView(s, DATES[-1], pool, aux)
+    assert view.is_st("600000.SH", DATES[2]) is True
+    assert view.is_st("600000.SH", DATES[1]) is False
+    # 未给 date 时用 as_of
+    assert view.is_st("600000.SH") is False
+    assert aux.st_source == "stock_daily.is_st"
