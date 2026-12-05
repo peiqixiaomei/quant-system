@@ -124,7 +124,7 @@ def multiple_testing_for_results(
         ),
         "safe_rule": (
             "Bonferroni(m=全尝试数) 在任意相关结构下都有效，但含无 p 值的尝试，是保守上界；"
-            "BH(m=实际检验数) 控 FDR。两者都拒绝才认定为真"
+            "BH(m=实际检验数) 控 FDR，认定依据 BH；Bonferroni 只作为上界并列展示，不作为门槛"
         ),
     }
     return mt
