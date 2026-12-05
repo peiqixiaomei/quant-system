@@ -46,6 +46,39 @@ def test_cost_sensitivity_no_death_when_always_positive():
 
     out = costs.cost_sensitivity(run)
     assert out["death"] is None
+    assert out["base_positive"] is True
+    assert out["survives"] is True
+    assert out["worst_case"]["metric"] == pytest.approx(0.5)
+
+
+def test_cost_gate_rejects_strategy_negative_at_every_cost():
+    """全程为负 = 没有死亡点，但不能算通过成本检查。"""
+
+    def run(matcher):
+        return {"annual_return": -0.4}
+
+    out = costs.cost_sensitivity(run)
+    assert out["death"] is None
+    assert out["base_positive"] is False
+    assert out["survives"] is False
+
+
+def test_cost_gate_fails_when_only_worst_case_is_negative():
+    """基准档为正，但 20bps/2x 档转负：不通过成本检查。"""
+    base_commission = FeeModel().commission_bps
+
+    def run(matcher):
+        penalty = 0.01 * matcher.slippage_bps + 0.1 * (
+            matcher.fees.commission_bps - base_commission
+        )
+        return {"annual_return": 0.30 - penalty}
+
+    out = costs.cost_sensitivity(run)
+    assert out["base_positive"] is True
+    assert out["worst_case"]["slippage_bps"] == 20.0
+    assert out["worst_case"]["commission_multiplier"] == 2.0
+    assert out["worst_case"]["metric"] <= 0
+    assert out["survives"] is False
 
 
 def test_cost_sensitivity_doubled_commission_lowers_metric():

@@ -150,6 +150,58 @@ def test_checks_mention_both_exclusions():
     assert "lookahead" in out
     assert "Newey-West" in out["multiple_testing"]["overlap"]
     assert "T+1" in out["lookahead"]["execution"]
+    assert "BH" in out["multiple_testing"]["dependence"]
+
+
+def test_multiple_testing_documents_dependence_and_fp_scope():
+    results = [_result(params={"x": i}) for i in range(4)]
+    mt = methodology.multiple_testing_for_results(results)
+    assert mt["dependence"]["assumption"] == "approximate"
+    assert "PRDS" in mt["dependence"]["reason"]
+    assert "complete null" in mt["expected_false_positives_note"]
+
+
+def test_cost_gate_does_not_treat_never_profitable_as_pass():
+    """成本门槛必须是「基准为正且最苛刻档仍为正」，不是「没有死亡点」。"""
+    losing = _result(excess_ann=-0.2)
+    mt = methodology.multiple_testing_for_results([losing])
+    out = methodology.credibility(
+        losing,
+        mt,
+        {"fragile_params": []},
+        {"percentile": 0.2},
+        {
+            "death": None,
+            "base": -0.4,
+            "survives": False,
+            "worst_case": {"metric": -0.5},
+        },
+    )
+    note = out["components"]["robustness"]["note"]
+    assert "成本门槛未过" in note
+    assert "死亡成本" not in note
+
+
+def test_verdict_does_not_overturn_on_never_profitable_cost():
+    dates = [f"2024-01-{i:02d}" for i in range(2, 32)]
+    import random
+
+    rng = random.Random(4)
+    eq = [1.0]
+    for _ in dates[1:]:
+        eq.append(eq[-1] * (1.0 + 0.002 + rng.gauss(0.0, 0.001)))
+    r = _result(excess_ann=0.5, equity=eq, bench=[1.0] * len(dates), dates=dates)
+    mt = methodology.multiple_testing_for_results([r])
+    out = methodology.verdict(
+        [r],
+        mt,
+        {"sig": {"fragile_params": []}},
+        {"percentile": 0.99},
+        # death=None 但 survives=False：不应算通过成本门槛
+        {"sig": {"death": None, "base": -0.1, "survives": False}},
+        {"sig": {"n": 20, "positive": 20}},
+    )
+    assert out["verdict"] != "overturned"
 
 
 def test_time_evidence_from_result():

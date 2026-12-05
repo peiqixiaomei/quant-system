@@ -298,6 +298,7 @@ def _summarize_evidence(
         "seed": EVIDENCE_SEED,
         "universe_boot": UNIVERSE_BOOT,
         "random_draws": RANDOM_DRAWS,
+        "period": evidence[0].get("period") if evidence else None,
         "multiple_testing": mt,
         "checks": methodology.checks(),
         "per_signal": evidence,
@@ -326,7 +327,13 @@ def _evidence_one(
     start: str,
     end: str,
 ) -> dict:
-    """单个代表配置的稳健性/随机基准/成本证据。"""
+    """单个代表配置的稳健性/随机基准/成本证据。
+
+    所有证据块都必须跑在**与主表相同的样本外区间**上：主表的年化、超额和多重
+    检验 p 值来自 walkforward 的 test 段（首窗口 test_start ~ 末窗口 test_end）。
+    若证据跑全样本（含 train 段），随机基准与股票池分布就不可与主表对照，
+    报告里的「同区间」也会是假话。
+    """
     wf_cfg = WalkForwardConfig(train=250, test=60, step=60)
     src_factory = lambda _p, sid=signal_id, pr=params: SignalBacktestSource(
         sid, store, pool, pr, cache=cache, aux=aux
@@ -342,6 +349,15 @@ def _evidence_one(
         slippage_bps=5.0,
         closes=closes,
     )
+    oos_start, oos_end, n_windows = _oos_span(wf)
+    oos_dates = calendar.between(oos_start, oos_end)
+    period = {
+        "label": "样本外（walkforward OOS）",
+        "start": oos_start,
+        "end": oos_end,
+        "n_windows": n_windows,
+        "n_sessions": len(oos_dates),
+    }
     series = methodology.window_daily_series(wf.windows)
     sig = methodology.result_significance(
         {
@@ -361,28 +377,40 @@ def _evidence_one(
     base_params = {**EVIDENCE_TUNABLE_DEFAULTS.get(signal_id, {}), **params}
     tunables = {k: base_params[k] for k in EVIDENCE_TUNABLES.get(signal_id, ()) if k in base_params}
     param_rows = _param_evidence(
-        store, pool, calendar, aux, cache, signal_id, tunables, holding, start, end
+        store, pool, calendar, aux, cache, signal_id, tunables, holding, oos_start, oos_end
     )
-    starts = robustness.start_dates(calendar, start, end, step_sessions=120, max_runs=5)
+    starts = robustness.start_dates(calendar, oos_start, oos_end, step_sessions=120, max_runs=5)
     start_rows = robustness.start_date_sensitivity(
         starts,
-        lambda s: _quick_run(store, pool, calendar, aux, cache, signal_id, params, holding, s, end),
+        lambda s: _quick_run(
+            store, pool, calendar, aux, cache, signal_id, params, holding, s, oos_end
+        ),
     )
     bench = robustness.random_stock_benchmark(
-        store, calendar.between(start, end), n_stocks=5, n_draws=RANDOM_DRAWS, seed=EVIDENCE_SEED
+        store, oos_dates, n_stocks=5, n_draws=RANDOM_DRAWS, seed=EVIDENCE_SEED
     )
     bench["percentile"] = robustness.percentile_rank(
         bench["annual_returns"], wf.metrics()["annual_return"]
     )
     bench["strategy_annual"] = wf.metrics()["annual_return"]
     universe = robustness.universe_bootstrap(
-        store, calendar.between(start, end), fraction=0.80, n_boot=UNIVERSE_BOOT, seed=EVIDENCE_SEED
+        store, oos_dates, fraction=0.80, n_boot=UNIVERSE_BOOT, seed=EVIDENCE_SEED
     )
-    codes = [c for c in store.codes() if any(store.bar(c, d) for d in calendar.between(start, end))]
+    codes = [c for c in store.codes() if any(store.bar(c, d) for d in oos_dates)]
     strategy_universe = robustness.strategy_universe_bootstrap(
         codes,
         lambda subset: _quick_run(
-            store, pool, calendar, aux, cache, signal_id, params, holding, start, end, subset=subset
+            store,
+            pool,
+            calendar,
+            aux,
+            cache,
+            signal_id,
+            params,
+            holding,
+            oos_start,
+            oos_end,
+            subset=subset,
         ),
         fraction=0.80,
         n_boot=20,
@@ -390,13 +418,24 @@ def _evidence_one(
     )
     cost = costs.cost_sensitivity(
         lambda matcher: _cost_run(
-            store, pool, calendar, aux, signal_id, params, holding, start, end, matcher, cache
+            store,
+            pool,
+            calendar,
+            aux,
+            signal_id,
+            params,
+            holding,
+            oos_start,
+            oos_end,
+            matcher,
+            cache,
         )
     )
     return {
         "signal": signal_id,
         "params": params,
         "holding_days": holding,
+        "period": period,
         "significance": sig,
         "time": time,
         "parameter": param_rows,
@@ -406,6 +445,13 @@ def _evidence_one(
         "strategy_universe_bootstrap": strategy_universe,
         "cost": cost,
     }
+
+
+def _oos_span(wf) -> tuple[str, str, int]:
+    """walkforward 的样本外区间：首窗口 test_start ~ 末窗口 test_end。"""
+    if not wf.windows:
+        raise ValueError("没有 walkforward 窗口，无法确定样本外区间")
+    return wf.windows[0].test_start, wf.windows[-1].test_end, len(wf.windows)
 
 
 def _param_evidence(
@@ -583,6 +629,15 @@ def _render_methodology_sections(a, payload: dict) -> None:
     mt = ev["multiple_testing"]
     a("## 4. 多重检验校正（Bonferroni 与 Benjamini-Hochberg）")
     a("")
+    period = ev.get("period")
+    if period:
+        a(
+            f"> 本节所有证据表（参数、分年、起点、股票池、随机基准、成本）都跑在"
+            f"**{period['label']} {period['start']} ~ {period['end']}**"
+            f"（{period['n_windows']} 段 × 60 日，共 {period['n_sessions']} 个交易日），"
+            "与主表的年化/超额/多重检验 p 值同一区间，可直接对照。"
+        )
+        a("")
     a(
         f"- 测试数 **N={mt['tested_n']}**：主表 8 个配置 + ST 对照 2 个。"
         f"alpha={mt['alpha']:.2f}，**期望假阳性 {mt['expected_false_positives']:.2f} 个**。"
@@ -595,6 +650,11 @@ def _render_methodology_sections(a, payload: dict) -> None:
         "- 读法：Bonferroni 控制族错误率，最保守；BH 控制 FDR，更适合「先筛一批候选」。"
         "两者都拒绝，才可认为该配置的超额不是多重尝试的运气。"
     )
+    dep = mt.get("dependence") or {}
+    if dep:
+        a(f"- **BH 的近似性**：{dep.get('reason')}。{dep.get('safe_rule')}。")
+    if mt.get("expected_false_positives_note"):
+        a(f"- **期望假阳性的口径**：{mt['expected_false_positives_note']}。")
     a("")
     a(
         "| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 原始 p | Bonferroni p | BH p | BH 拒绝 |"
@@ -620,6 +680,13 @@ def _render_methodology_sections(a, payload: dict) -> None:
         label = f"{e['signal']} · {_param_label(e['signal'], e['params'])} · H={e['holding_days']}"
         a(f"### {label}")
         a("")
+        p = e.get("period")
+        if p:
+            a(
+                f"> 区间：{p['start']} ~ {p['end']}（{p['n_windows']} 段 × 60 日，"
+                f"{p['n_sessions']} 个交易日）；与主表同口径。"
+            )
+            a("")
         _render_param_table(a, e["parameter"])
         _render_time_table(a, e["time"])
         _render_start_table(a, e["starts"])
@@ -741,7 +808,8 @@ def _render_random_table(a, r: dict) -> None:
     a("")
     a(
         f"- seed=`{r['seed']}`、{r['n_draws']} 次、每次随机 {r['effective_stocks']} 只"
-        f"（请求 {r['n_stocks']} 只，池内可用 {r['universe_size']} 只）、同区间、等权、无成本。"
+        f"（请求 {r['n_stocks']} 只，池内可用 {r['universe_size']} 只）、"
+        "**与主表相同的样本外区间**、等权、无成本。"
     )
     a(
         f"- 年化分布：P5 {_pct(r['p5'])} / P50 {_pct(r['p50'])} / P95 {_pct(r['p95'])}，"
@@ -782,13 +850,17 @@ def _render_cost_table(a, c: dict) -> None:
     if base is not None and base <= 0:
         a(
             "**基准档（5bps、1× 佣金）已经为负；0bps 档也为负，说明亏损不是成本造成的，"
-            "而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点。"
+            "而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，"
+            "也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。"
         )
     elif c.get("death"):
         a(
             f"**死亡成本**：滑点 {c['death']['slippage_bps']:g}bps、佣金 "
             f"{c['death']['commission_multiplier']:g}× 时年化转负。"
         )
+    elif c.get("survives") is True:
+        worst = (c.get("worst_case") or {}).get("metric")
+        a(f"基准档为正，且最苛刻档（20bps、2× 佣金）年化仍为 {_pct(worst)}，通过成本检查。")
     else:
         a("在测试的 0/5/10/20bps 与 1×/2× 佣金范围内，年化未转负。")
     a("")

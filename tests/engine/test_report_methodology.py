@@ -52,6 +52,35 @@ def test_evidence_per_signal_has_all_required_blocks(payload):
         assert e["universe_bootstrap"]["seed"] == report.EVIDENCE_SEED
 
 
+def test_evidence_period_matches_walkforward_oos(payload):
+    """证据块必须跑在主表同一段样本外区间上，否则随机基准不可与主表对照。"""
+    windows = payload["results"][0]["windows"]
+    oos_start, oos_end = windows[0]["test"][0], windows[-1]["test"][1]
+    ev = payload["evidence"]
+    assert ev["period"]["start"] == oos_start
+    assert ev["period"]["end"] == oos_end
+    assert ev["period"]["n_windows"] == len(windows)
+    for e in ev["per_signal"]:
+        assert e["period"]["start"] == oos_start
+        assert e["period"]["end"] == oos_end
+        # 起点敏感性不能早于样本外起点
+        assert all(r["start"] >= oos_start for r in e["starts"]["rows"])
+        # 分年表覆盖的年份不能越出样本外区间
+        years = {r["year"] for r in e["time"]["years"]}
+        assert years <= {oos_start[:4], oos_end[:4]} | set(
+            str(y) for y in range(int(oos_start[:4]), int(oos_end[:4]) + 1)
+        )
+
+
+def test_report_states_evidence_period(payload):
+    md = report.render_markdown(payload)
+    period = payload["evidence"]["period"]
+    assert f"{period['start']} ~ {period['end']}" in md
+    assert "样本外" in md
+    assert "BH 的近似性" in md
+    assert "complete null" in md
+
+
 def test_report_markdown_contains_required_sections(payload):
     md = report.render_markdown(payload)
     for heading in (
