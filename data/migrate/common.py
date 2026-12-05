@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
+from data import limits as _limits
+
 CN_TZ = timezone(timedelta(hours=8))
 # A 股收盘 15:00，数据可得时点统一取 15:30 +08:00（收盘后 30 分钟，含交易所清算缓冲）
 AS_OF_TIME = time(15, 30)
@@ -69,70 +71,42 @@ def classify_source_code(code6: str) -> str:
     return "other"
 
 
+# 板别与涨跌停口径统一在 data.limits（叶子模块）。此处保留同名函数做薄转发，
+# 兼容 migrate.py / ingest.py / backfill.py / tests 的现有调用点。
 def board_of(code: str) -> str:
-    """契约板别：main / chinext / star / bj。"""
-    c = code.split(".")[0]
-    if c.startswith(("688", "689")):
-        return "star"
-    if c.startswith(("300", "301", "302")):
-        return "chinext"
-    if c.startswith(("4", "8", "92")):
-        return "bj"
-    return "main"
+    """契约板别：main / chinext / star / bj（转发 data.limits.board_of）。"""
+    return _limits.board_of(code)
 
 
-def limit_band_pct(code: str, is_st: bool = False) -> float:
-    """涨跌停幅度（%）。科创板/创业板 20%，北交所 30%，主板 ST 5%，主板 10%。
+def limit_band_pct(code: str, is_st: bool = False, trade_date: str | None = None) -> float:
+    """涨跌停幅度（%）（转发 data.limits.limit_band_pct）。
 
-    ST 只影响主板；创业板/科创板 ST 仍按 20% 处理（规则如此）。
+    科创/创业 20%、北交所 30%；主板 ST：沪市 5%，深市 2026-07-06 前 5% / 起 10%。
+    trade_date=None 按最新口径（深市主板 ST 10%）。
     """
-    b = board_of(code)
-    if b in ("star", "chinext"):
-        return 20.0
-    if b == "bj":
-        return 30.0
-    return 5.0 if is_st else 10.0
+    return _limits.limit_band_pct(code, is_st, trade_date)
 
 
 def round_price(x: float) -> float:
-    """交易所涨跌停价按 0.01 元四舍五入。"""
+    """交易所涨跌停价按 0.01 元四舍五入（Decimal + ROUND_HALF_UP）。"""
     return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def limit_prices(pre_close: float, band_pct: float) -> tuple[float, float]:
-    """返回 (涨停价, 跌停价)。"""
-    return (
-        round_price(pre_close * (1 + band_pct / 100.0)),
-        round_price(pre_close * (1 - band_pct / 100.0)),
-    )
+    """返回 (涨停价, 跌停价)（转发 data.limits.limit_prices）。"""
+    return _limits.limit_prices(pre_close, band_pct)
 
 
 def is_limit_up(close: float | None, high: float | None, pre_close: float | None,
                 band_pct: float, eps: float = 0.011) -> bool:
-    """收盘价 = 涨停价（容差 eps 覆盖源库 3 位小数截断），且收盘即当日最高（封板未开）。
-
-    eps=0.011 略大于 0.01 元最小报价，避免 2 位小数四舍五入边界误判。
-    """
-    if close is None or pre_close is None or pre_close <= 0:
-        return False
-    up, _ = limit_prices(pre_close, band_pct)
-    if abs(close - up) > eps:
-        return False
-    if high is not None and close < high - eps:
-        return False  # 盘中开过板，不算收盘涨停
-    return True
+    """收盘=涨停价（容差 eps）且收盘=当日最高（转发 data.limits.is_limit_up）。"""
+    return _limits.is_limit_up(close, high, pre_close, band_pct, eps)
 
 
 def is_limit_down(close: float | None, low: float | None, pre_close: float | None,
                   band_pct: float, eps: float = 0.011) -> bool:
-    if close is None or pre_close is None or pre_close <= 0:
-        return False
-    _, dn = limit_prices(pre_close, band_pct)
-    if abs(close - dn) > eps:
-        return False
-    if low is not None and close > low + eps:
-        return False
-    return True
+    """收盘=跌停价（容差 eps）且收盘=当日最低（转发 data.limits.is_limit_down）。"""
+    return _limits.is_limit_down(close, low, pre_close, band_pct, eps)
 
 
 def pct_change(close: float | None, pre_close: float | None) -> float | None:

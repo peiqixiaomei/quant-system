@@ -162,7 +162,7 @@ def build_rows(code: str, raw_rows: list[list[str]],
         if pct is None and close is not None and pre is not None and pre > 0:
             pct = round((close / pre - 1.0) * 100.0, 4)
         is_st = len(r) > 12 and r[12] == "1"
-        band = t3common.limit_band_pct(code, is_st)
+        band = t3common.limit_band_pct(code, is_st, trade_date=d)
         high = _f(r[3])
         low = _f(r[4])
         records.append({

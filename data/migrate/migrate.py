@@ -148,7 +148,11 @@ def migrate_stock_daily(src, dst, run_id, *, dry_run, limit, batch, log=print):
                 last_code, pre = code6, None  # 序列首行 pre_close=NULL
             code = src_code_of(code6, uni)
             is_st = uni.get(code6, {}).get("is_st", False)
-            band = C.limit_band_pct(code, is_st)
+            # 已知残余误差：旧库 is_st 来自 st_stock_main（当前快照，非逐日序列；
+            # st_stock_daily 无 is_st 列）。对「今天仍是 ST」的股票，其 2026-07-06
+            # 之前的行会被按 10% 而非 5% 判定。旧库无法提供逐日 ST，离线无解，
+            # 这里只传 trade_date 让 07-06 之后的判定正确。
+            band = C.limit_band_pct(code, is_st, trade_date=r["trade_date"])
             close = r["close"]
             # 成交量归一为「股」：非科创板源单位为手
             vol = r["volume"]

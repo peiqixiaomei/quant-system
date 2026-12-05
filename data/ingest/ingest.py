@@ -220,6 +220,9 @@ def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> i
 
     与迁移同一口径：pre_close = 上一交易行 close（序列首行 NULL）；涨跌停按板别阈值，
     收盘=最高/最低且涨跌幅达到阈值。涨停池覆盖的日期仍以池为准（池数据不在此处重算）。
+
+    涨跌停阈值**逐行**按该行 ``is_st`` 与 ``trade_date`` 计算：主板 ST 的 band 随日期
+    变化（深市 2026-07-06 起 5% -> 10%），不能按整只 code 只算一次。
     """
     if not codes:
         return 0
@@ -230,9 +233,9 @@ def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> i
             pool[(r["code"], r["trade_date"])] = r["limit_type"]
     n = 0
     for code in codes:
-        band = C.limit_band_pct(code)
         rows = dst.execute(
-            "SELECT trade_date,high,low,close FROM stock_daily WHERE code=? ORDER BY trade_date",
+            "SELECT trade_date,high,low,close,is_st FROM stock_daily"
+            " WHERE code=? ORDER BY trade_date",
             (code,)).fetchall()
         pre = None
         upd = []
@@ -244,6 +247,8 @@ def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> i
                 lu = 1 if lt == "up" else 0
                 ld = 1 if lt == "down" else 0
             else:
+                # 逐行取 is_st + trade_date：ST 股票不能按整只 code 用一次 band
+                band = C.limit_band_pct(code, bool(r["is_st"]), trade_date=r["trade_date"])
                 lu = 1 if C.is_limit_up(close, high, pre, band) else 0
                 ld = 1 if C.is_limit_down(close, low, pre, band) else 0
             upd.append((pre, pct, lu, ld, code, r["trade_date"]))
