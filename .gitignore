@@ -17,3 +17,10 @@ venv/
 # 迁移/增量临时产物
 data/**/*.log
 data/**/*.tmp
+
+# 工程化产物
+.coverage
+htmlcov/
+*.egg-info/
+.ruff_cache/
+.mypy_cache/
