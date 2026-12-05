@@ -2,7 +2,7 @@
 
 接口：`GET /health`、`GET /market/daily`、`GET /market/breadth`、
 `GET /signals`、`POST /signals/{id}/run`、`GET /paper/accounts/{id}/orders`、
-`POST /backtest/runs`、`GET /backtest/runs/{runId}`。
+`POST /backtest/runs`、`GET /backtest/runs/{runId}`、`GET /alerts`。
 契约：`contracts/openapi.yaml`；表结构：`contracts/db-schema.sql`。
 
 ## 结构
@@ -110,6 +110,9 @@ curl -X POST "http://127.0.0.1:8000/backtest/runs" \
   -H "Content-Type: application/json" \
   -d '{"signal_id":"longtou_shouyin","params":{"min_streak":3},"data_version":"sha256:...","metrics":{"annualized_return":-0.44}}'
 curl "http://127.0.0.1:8000/backtest/runs/run_xxx"
+
+# 收盘后批量预警：只读 alerts 引擎落库的 alert 表
+curl "http://127.0.0.1:8000/alerts?date=2026-12-04&limit=20"
 ```
 
 运行信号前建议指定 canonical 库与可选补口库：
@@ -118,6 +121,14 @@ curl "http://127.0.0.1:8000/backtest/runs/run_xxx"
 $env:QUANT_SOURCE_DB="C:/Users/qiaozhilaoge/orca/quant-data/quant.db"
 $env:QUANT_AUX_DB="D:/codefile/Codex/ai-hub/backend/data/app-market.db"  # 可选，提供 ST/行业
 ```
+
+## 预警接口（/alerts）
+
+`GET /alerts` 只读 `alerts` 引擎落库的 SQLite（`QUANT_ALERTS_DB`，
+默认 `data/alerts.sqlite`，后缀已被 `.gitignore` 覆盖）。库/表不存在时返回
+200 + `count=0` + `source=missing`，不建库不写库。参数：`date` / `start` / `end`
+（YYYY-MM-DD，非法 422）、`rule_id`、`symbol`、`limit`。
+响应 schema 待升契约，详见 `alerts/README.md`「待升契约」。
 
 ## 自检
 

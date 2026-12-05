@@ -31,7 +31,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["data*", "signals*", "engine*", "backend*"]
+include = ["data*", "signals*", "engine*", "backend*", "alerts*"]
 exclude = ["tests*", "web*"]
 
 [tool.pytest.ini_options]
@@ -65,7 +65,7 @@ ignore = ["E501"]
 "tests/engine/test_signal_adapter.py" = ["F401"]
 
 [tool.coverage.run]
-source = ["data", "signals", "engine", "backend"]
+source = ["data", "signals", "engine", "backend", "alerts"]
 omit = ["tests/*", "*/__init__.py"]
 
 [tool.coverage.report]
