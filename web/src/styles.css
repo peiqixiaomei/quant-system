@@ -1,0 +1,149 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-2: #1e222b;
+  --line: #2a2f3a;
+  --text: #e6e8ee;
+  --muted: #8b93a5;
+  --up: #e05b5b;
+  --down: #3fa86a;
+  --accent: #4f8cff;
+  --warn: #d9a441;
+  color-scheme: dark;
+  font-family: ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+a { color: var(--accent); text-decoration: none; }
+
+.layout { min-height: 100vh; display: flex; flex-direction: column; }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.brand { font-size: 15px; letter-spacing: 0.5px; }
+
+.topbar nav { display: flex; gap: 16px; }
+.topbar nav a { color: var(--muted); padding: 4px 2px; }
+.topbar nav a.router-link-active { color: var(--text); border-bottom: 2px solid var(--accent); }
+
+.research-tag {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  padding: 2px 8px;
+}
+
+.content { padding: 24px; max-width: 1200px; width: 100%; margin: 0 auto; }
+
+h1 { font-size: 20px; margin: 0 0 16px; }
+h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+
+.grid { display: grid; gap: 16px; }
+.grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.stat { font-size: 32px; font-weight: 700; }
+.stat-label { font-size: 13px; color: var(--muted); }
+.stat-unit { font-size: 14px; color: var(--muted); margin-left: 4px; }
+
+.muted { color: var(--muted); font-size: 13px; }
+
+/* 状态三态 */
+.state {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.state.error { border-color: var(--up); color: var(--up); }
+.state.loading::after { content: "…"; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.2; } }
+
+/* 表格 */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+.up { color: var(--up); }
+.down { color: var(--down); }
+
+.table-wrap { max-height: 460px; overflow: auto; }
+
+/* 11 档柱状图 */
+.bars { display: flex; align-items: flex-end; gap: 6px; height: 180px; padding-top: 8px; }
+.bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+.bar {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 2px 2px 0 0;
+  min-height: 2px;
+  transition: height 0.25s ease;
+}
+.bar.neg { background: var(--down); }
+.bar.pos { background: var(--up); }
+.bar-value { font-size: 11px; color: var(--text); }
+.bar-label { font-size: 10px; color: var(--muted); writing-mode: vertical-rl; }
+
+/* 信号卡 */
+.signal-card { display: flex; flex-direction: column; gap: 8px; }
+.signal-head { display: flex; align-items: center; gap: 8px; }
+.badge {
+  font-size: 11px;
+  border-radius: 4px;
+  padding: 1px 6px;
+  border: 1px solid;
+}
+.badge.draft { color: var(--warn); border-color: var(--warn); }
+.badge.backtested { color: var(--accent); border-color: var(--accent); }
+.badge.retired { color: var(--muted); border-color: var(--muted); }
+.disclaimer {
+  font-size: 12px;
+  color: var(--warn);
+  background: rgba(217, 164, 65, 0.08);
+  border: 1px solid rgba(217, 164, 65, 0.35);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+input[type="text"], input[type="date"] {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+button {
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
