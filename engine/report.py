@@ -88,6 +88,13 @@ def _param_label(signal_id: str, params: dict) -> str:
     return ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
 
 
+def _st_lookup(aux):
+    """成交日 ST 查询；无 ST 数据源时返回 None（撮合按非 ST，保持旧行为）。"""
+    if not aux.has_st:
+        return None
+    return lambda code, d: aux.is_st(code, d)
+
+
 def _load_aux(db: str, aux_db: str | None = None):
     """从同一个 db（只读）读 stock_meta / stock_industry；aux_db 作为后备。
 
@@ -139,6 +146,7 @@ def _run_one(
         wf_config=wf_cfg,
         slippage_bps=5.0,
         closes=closes,
+        st_lookup=_st_lookup(aux),
     )
     row = {
         "signal": signal_id,
@@ -258,9 +266,7 @@ def run_suite(db: str, start: str = START, end: str = END, aux_db: str | None = 
     # B3：扰动/起点/股票池子样本等「试过但没进主表」的配置也要计入多重检验的
     # tested_n，否则会低估「挑最好一个」的假阳性。
     extra_tested = [cfg for e in evidence for cfg in e.get("extra_tested", [])]
-    mt = methodology.multiple_testing_for_results(
-        results + st_control, extra_tested=extra_tested
-    )
+    mt = methodology.multiple_testing_for_results(results + st_control, extra_tested=extra_tested)
     payload["evidence"] = _summarize_evidence(results, st_control, evidence, mt=mt)
     return payload
 
@@ -350,6 +356,7 @@ def _evidence_one(
         wf_config=wf_cfg,
         slippage_bps=5.0,
         closes=closes,
+        st_lookup=_st_lookup(aux),
     )
     oos_start, oos_end, n_windows = _oos_span(wf)
     oos_dates = calendar.between(oos_start, oos_end)
@@ -539,6 +546,7 @@ def _quick_run(
         source,
         Matcher(fees=FeeModel(), slippage_bps=5.0),
         CohortConfig(holding_days=holding, top_n=5),
+        st_lookup=_st_lookup(aux),
     ).run(start, end)
     return res.metrics()
 
@@ -553,6 +561,7 @@ def _cost_run(
         source,
         matcher,
         CohortConfig(holding_days=holding, top_n=5),
+        st_lookup=_st_lookup(aux),
     ).run(start, end)
     return res.metrics()
 
@@ -1225,12 +1234,16 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a(f"| walkforward | train {wf['train']} / test {wf['test']} / step {wf['step']} |")
     a("| 信号生成 | T 日收盘后，`as_of = T`（`signals.view` 的 as-of 硬约束 + `guard_as_of`） |")
     a("| 成交 | T+1 开盘，成交价 = 开盘价 ×(1±5bps)；跌停/涨停/停牌按 T6 规则拒单 |")
+    a(
+        "| 板幅 | 撮合层按成交日的历史 `is_st` 判板幅（5%/10% 随 2026-07-06 断点变化）；"
+        "无 ST 数据源时按非 ST 判 |"
+    )
     a("| 持有 | 建仓后第 H 个交易日开盘整批卖出；跌停/停牌顺延 |")
     a(f"| 组合 | 每批等权持有 top {payload['top_n']}，预算 = 当日收盘净值 / H |")
     a("| 费用 | 佣金万 2.5（最低 5 元）、印花税卖出千 1、过户费万 0.1 |")
     a(
         "| 换手 | **双边**口径：买入 + 卖出成交额合计 / 平均净值"
-        "（`turnover_side=\"two-sided\"`）；单边口径需除以 2 |"
+        '（`turnover_side="two-sided"`）；单边口径需除以 2 |'
     )
     a("| 基准 | 等权全市场，逐日再平衡，无成本；与策略同口径按窗口归一拼接 |")
     a(

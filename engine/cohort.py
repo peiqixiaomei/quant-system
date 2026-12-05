@@ -13,8 +13,10 @@
 资金：每个新队列取**当日收盘净值 / H** 作为预算，队列内等权。稳态下最多 H 个
 队列同时在场，合计不超过净值。队列仓位不随其他队列盈亏漂移。
 """
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from engine import metrics
@@ -44,7 +46,7 @@ class CohortResult:
     traded_notional: float = 0.0
     signal_rows: int = 0
     cohorts_opened: int = 0
-    exposure: list[float] = field(default_factory=list)   # 每日总市值/净值
+    exposure: list[float] = field(default_factory=list)  # 每日总市值/净值
     params: dict = field(default_factory=dict)
 
     def metrics(self) -> dict:
@@ -59,44 +61,64 @@ class CohortResult:
 
     def fingerprint(self) -> str:
         import hashlib
+
         h = hashlib.sha256()
         for d, e in zip(self.dates, self.equity):
             h.update(f"{d}:{e:.6f}\n".encode())
         for f in self.fills:
-            h.update(f"{f.trade_date}:{f.code}:{f.side}:{f.qty}:{f.price:.6f}:"
-                     f"{f.status}\n".encode())
+            h.update(
+                f"{f.trade_date}:{f.code}:{f.side}:{f.qty}:{f.price:.6f}:{f.status}\n".encode()
+            )
         return h.hexdigest()
 
 
 @dataclass
 class _Cohort:
     """一个队列：T+1 开盘买入，持有 H 个交易日后开始卖出。"""
-    entry_index: int                 # 实际成交日（T+1）在 dates 中的下标
-    maturity_index: int              # 开始卖出的下标
+
+    entry_index: int  # 实际成交日（T+1）在 dates 中的下标
+    maturity_index: int  # 开始卖出的下标
     positions: dict[str, int] = field(default_factory=dict)
     filled: bool = False
 
 
 class CohortBacktest:
-    def __init__(self, store: DataStore, calendar: TradingCalendar,
-                 signal_source: SignalSource, matcher: Matcher,
-                 config: CohortConfig | None = None):
+    def __init__(
+        self,
+        store: DataStore,
+        calendar: TradingCalendar,
+        signal_source: SignalSource,
+        matcher: Matcher,
+        config: CohortConfig | None = None,
+        st_lookup: Callable[[str, str], bool | None] | None = None,
+    ):
         self.store = store
         self.calendar = calendar
         self.signal_source = signal_source
         self.matcher = matcher
         self.config = config or CohortConfig()
+        self.st_lookup = st_lookup
+
+    def _is_st(self, code: str, trade_date: str) -> bool:
+        """按成交日判定 ST；无 lookup 时保持旧行为（按非 ST）。"""
+        if self.st_lookup is None:
+            return False
+        return bool(self.st_lookup(code, trade_date))
 
     # ------------------------------------------------------------------ 主循环
     def run(self, start: str, end: str) -> CohortResult:
         cfg = self.config
         dates = self.calendar.between(start, end)
-        res = CohortResult(params={
-            "holding_days": cfg.holding_days, "top_n": cfg.top_n,
-            "initial_cash": cfg.initial_cash,
-            "slippage_bps": self.matcher.slippage_bps,
-            "start": start, "end": end,
-        })
+        res = CohortResult(
+            params={
+                "holding_days": cfg.holding_days,
+                "top_n": cfg.top_n,
+                "initial_cash": cfg.initial_cash,
+                "slippage_bps": self.matcher.slippage_bps,
+                "start": start,
+                "end": end,
+            }
+        )
         pf = Portfolio(initial_cash=cfg.initial_cash)
         cohorts: list[_Cohort] = []
         pending_buys: list[tuple[_Cohort, list[Order]]] = []
@@ -108,9 +130,18 @@ class CohortBacktest:
             for c in cohorts:
                 if not c.filled or c.maturity_index > i or not c.positions:
                     continue
-                sells = [Order(code, "sell", qty, dates[i - 1] if i else d,
-                               reason="cohort_exit")
-                         for code, qty in sorted(c.positions.items()) if qty > 0]
+                sells = [
+                    Order(
+                        code,
+                        "sell",
+                        qty,
+                        dates[i - 1] if i else d,
+                        reason="cohort_exit",
+                        is_st=self._is_st(code, d),
+                    )
+                    for code, qty in sorted(c.positions.items())
+                    if qty > 0
+                ]
                 if not sells:
                     continue
                 fills = self.matcher.execute(sells, d, access, pf)
@@ -153,12 +184,14 @@ class CohortBacktest:
             targets = select_targets(rows, cfg.top_n)
             if not targets:
                 continue
+            if i + 1 >= len(dates):
+                continue
+            exec_date = dates[i + 1]
             budget = pf.equity() / max(1, cfg.holding_days)
-            buys = self._build_buys(d, targets, budget, access)
+            buys = self._build_buys(d, exec_date, targets, budget, access)
             if not buys:
                 continue
-            cohort = _Cohort(entry_index=i + 1,
-                             maturity_index=i + 1 + cfg.holding_days)
+            cohort = _Cohort(entry_index=i + 1, maturity_index=i + 1 + cfg.holding_days)
             pending_buys.append((cohort, buys))
 
         res.traded_notional = pf.traded_notional
@@ -166,8 +199,9 @@ class CohortBacktest:
         return res
 
     # ------------------------------------------------------------------ 内部
-    def _build_buys(self, date: str, targets: list[str], budget: float,
-                    access: DataAccess) -> list[Order]:
+    def _build_buys(
+        self, date: str, exec_date: str, targets: list[str], budget: float, access: DataAccess
+    ) -> list[Order]:
         """按 date 收盘价估算整手数；实际成交价是次日开盘价（含滑点）。"""
         per_name = budget / len(targets)
         orders: list[Order] = []
@@ -177,7 +211,16 @@ class CohortBacktest:
                 continue
             qty = int(per_name / bar.close) // self.config.lot * self.config.lot
             if qty >= self.config.lot:
-                orders.append(Order(code, "buy", qty, date, reason="cohort_entry"))
+                orders.append(
+                    Order(
+                        code,
+                        "buy",
+                        qty,
+                        date,
+                        reason="cohort_entry",
+                        is_st=self._is_st(code, exec_date),
+                    )
+                )
         return orders
 
 
@@ -195,8 +238,9 @@ def _closes_by_date(store: DataStore) -> dict[str, dict[str, float]]:
     return out
 
 
-def equal_weight_returns(store: DataStore, dates: list[str],
-                         closes: dict[str, dict[str, float]] | None = None) -> list[float]:
+def equal_weight_returns(
+    store: DataStore, dates: list[str], closes: dict[str, dict[str, float]] | None = None
+) -> list[float]:
     """每日等权全市场收益：对 `dates` 内相邻两日都有收盘价的代码取
     `close_t / close_{t-1} - 1` 的算术平均。返回长度 len(dates)-1。
 
@@ -213,8 +257,9 @@ def equal_weight_returns(store: DataStore, dates: list[str],
     return out
 
 
-def benchmark_equity(store: DataStore, dates: list[str],
-                     closes: dict[str, dict[str, float]] | None = None) -> list[float]:
+def benchmark_equity(
+    store: DataStore, dates: list[str], closes: dict[str, dict[str, float]] | None = None
+) -> list[float]:
     """等权基准净值（起点 1.0，长度 = len(dates)）。"""
     if not dates:
         return []
@@ -255,12 +300,9 @@ class CohortWalkForward:
         turns = [metrics.turnover(w.test_notional, w.test_equity) for w in self.windows]
         out["turnover"] = round(sum(turns) / len(turns), 6) if turns else 0.0
         out["cohorts"] = sum(w.test_metrics.get("cohorts", 0) for w in self.windows)
-        out["signal_rows"] = sum(w.test_metrics.get("signal_rows", 0)
-                                 for w in self.windows)
+        out["signal_rows"] = sum(w.test_metrics.get("signal_rows", 0) for w in self.windows)
         exposures = [w.test_metrics.get("avg_exposure", 0.0) for w in self.windows]
-        out["avg_exposure"] = (
-            round(sum(exposures) / len(exposures), 6) if exposures else 0.0
-        )
+        out["avg_exposure"] = round(sum(exposures) / len(exposures), 6) if exposures else 0.0
         return out
 
     def benchmark_metrics(self) -> dict:
@@ -277,6 +319,7 @@ class CohortWalkForward:
 
     def fingerprint(self) -> str:
         import hashlib
+
         h = hashlib.sha256()
         for w in self.windows:
             h.update(f"{w.test_start}:{w.test_end}\n".encode())
@@ -298,6 +341,7 @@ def run_walkforward_cohorts(
     wf_config: WalkForwardConfig | None = None,
     slippage_bps: float = 5.0,
     closes: dict[str, dict[str, float]] | None = None,
+    st_lookup: Callable[[str, str], bool | None] | None = None,
 ) -> CohortWalkForward:
     """按 engine.walkforward 的窗口切分跑队列回测。
 
@@ -313,25 +357,43 @@ def run_walkforward_cohorts(
         raise ValueError(f"可用交易日 {len(dates)} < train+test={needed}，无法切窗口")
     closes = closes if closes is not None else _closes_by_date(store)
 
-    out = CohortWalkForward(config={
-        "train": wf.train, "test": wf.test, "step": wf.step,
-        "holding_days": cfg.holding_days, "top_n": cfg.top_n,
-        "slippage_bps": slippage_bps, "start": start, "end": end,
-    })
+    out = CohortWalkForward(
+        config={
+            "train": wf.train,
+            "test": wf.test,
+            "step": wf.step,
+            "holding_days": cfg.holding_days,
+            "top_n": cfg.top_n,
+            "slippage_bps": slippage_bps,
+            "start": start,
+            "end": end,
+        }
+    )
     cursor = 0
     while cursor + needed <= len(dates):
-        test_dates = dates[cursor + wf.train:cursor + needed]
+        test_dates = dates[cursor + wf.train : cursor + needed]
         o_start, o_end = test_dates[0], test_dates[-1]
-        res = CohortBacktest(store, calendar, make_source({}),
-                             Matcher(fees=FeeModel(), slippage_bps=slippage_bps),
-                             cfg).run(o_start, o_end)
+        res = CohortBacktest(
+            store,
+            calendar,
+            make_source({}),
+            Matcher(fees=FeeModel(), slippage_bps=slippage_bps),
+            cfg,
+            st_lookup=st_lookup,
+        ).run(o_start, o_end)
         bench = benchmark_equity(store, res.dates, closes)
-        out.windows.append(CohortWindow(
-            test_start=o_start, test_end=o_end,
-            test_metrics=res.metrics(), test_equity=res.equity,
-            test_dates=res.dates, test_pnls=list(res.pnls),
-            test_notional=res.traded_notional, benchmark_equity=bench,
-        ))
+        out.windows.append(
+            CohortWindow(
+                test_start=o_start,
+                test_end=o_end,
+                test_metrics=res.metrics(),
+                test_equity=res.equity,
+                test_dates=res.dates,
+                test_pnls=list(res.pnls),
+                test_notional=res.traded_notional,
+                benchmark_equity=bench,
+            )
+        )
         out.oos_dates.extend(res.dates)
         out.oos_equity.extend(res.equity)
         out.oos_benchmark.extend(bench)
@@ -348,7 +410,7 @@ def _chain_benchmark(equity: list[float], test_len: int) -> list[float]:
     base = 1.0
     i = 0
     while i < len(equity):
-        seg = equity[i:i + test_len]
+        seg = equity[i : i + test_len]
         if not seg or seg[0] <= 0:
             break
         first = seg[0]
