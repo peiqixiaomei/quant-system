@@ -13,29 +13,24 @@
    未提供清单时行为不变，全部 WARN，并在消息里分别给出「降级 0 行 / 仍 WARN M 行」。
 3. **涨停但涨幅远小于阈值**（WARN）：标记为涨停/跌停，但实际涨幅比理论限价低
    1 个百分点以上。
-4. **band 模型过期**（WARN/ERROR）：主板 ST 的价格实际遵守 10% 上限，而代码按
-   ``is_st`` 推算成 5%。**只报口径过期，绝不改 is_st、不改任何数据。**
+4. **high 越过当日板幅上限**（ERROR）：候选为**沪深**主板（非 300/301/302、
+   688/689、BJ）、``is_st=1``、``adj_factor=1.0``、非停牌、``pre_close>0`` 的行。
+   当日板幅由 ``_band(code, is_st, trade_date)`` 按日期感知给出（沪深主板 ST
+   ``ST_BAND_WIDEN_DATE = "2026-07-06"`` 起由 5% 放宽到 10%），
+   若 ``high > 当日涨停价 + tol`` → ``band_model_impossible``（ERROR）。
 
-   ``ST_BAND_WIDEN_DATE = "2026-07-06"`` 起沪深主板 ST 的涨跌幅限制同断点由 5%
-   放宽到 10%（价格上限在该日切换，两个独立数据源同时验证：日线 high 与
-   ``limit_up_pool`` 的触板口径）。canonical 数据与 ``is_st`` 本身是对的，错的是
-   把 band 硬编码成 ``ST → 5%`` 的模型，因此 ``is_limit_up`` / ``is_limit_down``
-   在该日之后被系统性错标。
-
-   判定：候选为**沪深**主板（非 300/301/302、688/689、BJ）、``is_st=1``、
-   ``adj_factor=1.0``、非停牌、``pre_close>0`` 的行。沪市实测断点前越过 5% 上限
-   0 行、断点后约 150 行（2026-12-06 只读快照 151 行 / 17 码，随回填漂移），
-   收盘精确封 ±10% 限价 36 行 / 10 码，与深市同向。
-   若 ``high > 5% 限价 + tol`` 且 ``high <= 10% 限价 + tol``，该行证明当日限制
-   >5% 且 ≤10% → ``band_model_stale``（WARN）；若 ``high > 10% 限价 + tol`` →
-   ``band_model_impossible``（ERROR，说明 ST 身份与价格带宽真的不符，例如 ST 却在
-   20% 板）。容差用比率 ``tol_pp = 0.011 / pre_close * 100 + 0.05``，避免低价股
+   **语义变化（重要）**：原义是「价格遵守的带宽比代码推算的宽」——代码把 ST 写死
+   5%、价格却走 10%，据此报 ``band_model_stale``（WARN）。PR #38 把 ``_band``
+   改成日期感知后，代码与价格同口径，**「口径过期」这一情形不再存在**，
+   ``band_model_stale`` 恒为 0 行；本子检查现在的唯一含义是
+   「``high`` 越过**当日**板幅上限」，越过即真实越界，归 ``band_model_impossible``。
+   保留 ``stale`` 变量与 ``band_model_stale_*`` metrics 键只为维持巡检输出结构，
+   值恒为 0。容差用比率 ``tol_pp = 0.011 / pre_close * 100 + 0.05``，避免低价股
    1 tick 误判。
 
-   与子检查 2 的关系：``pct_beyond_st_band`` 按**单行**是否越过 5% 阈值报，
-   ``band_model_stale`` 按**码聚合 + 价格上限证明**报模型口径过期，两者对同一批数据
-   同时命中是**预期行为**，不是重复。前者回答「这行越界了吗」，后者回答「整个 band
-   模型是不是过期了」；保留两条，不为了去重删掉前者。
+   与子检查 2 的关系：``pct_beyond_st_band`` 用 ``pct_chg``（**收盘**口径）判越界，
+   本检查用 ``high``（**日内最高价**口径）判越界。``high >= close``，故本检查能
+   抓到「最高价越界但收盘未越界」的行，两者不重复、互补，保留本检查不删。
 
 实现要点：理论涨跌停价用 ``Decimal`` + ROUND_HALF_UP 计算（与
 ``data/migrate/common.py`` 的 ``round_price`` 完全一致）。不能用 SQLite ``ROUND``：
@@ -195,20 +190,21 @@ def _impact(rows) -> dict:
 
 
 def _stale_tol_pp(pre_close: float) -> float:
-    """band_model_stale 容差（pp）：按 1 tick 在 pre_close 上折合的比率 + 0.05。"""
+    """band 越界容差（pp）：按 1 tick 在 pre_close 上折合的比率 + 0.05。"""
     return 0.011 / pre_close * 100.0 + 0.05
 
 
 def _sample_row(r: dict) -> dict:
     pre = float(r["pre_close"])
+    band = _band(r["code"], bool(r["is_st"]), r["trade_date"])
+    up = _round_price(pre * (1 + band / 100.0))
     return {
         "code": r["code"], "trade_date": r["trade_date"],
         "pre_close": pre, "high": r["high"], "close": r["close"],
-        "limit_up_5pct": _round_price(pre * 1.05),
-        "limit_up_10pct": _round_price(pre * 1.10),
+        "band": band, "limit_up": up,
         "tol_pp": round(_stale_tol_pp(pre), 3),
-        "sealed_10pct": abs(float(r["close"]) - _round_price(pre * 1.10)) < 1e-9
-                        and abs(float(r["close"]) - float(r["high"])) < 1e-9,
+        "sealed_up": abs(float(r["close"]) - up) < 1e-9
+                     and abs(float(r["close"]) - float(r["high"])) < 1e-9,
     }
 
 
@@ -328,7 +324,9 @@ def run(con, ctx: Context) -> CheckResult:
         elif bool(r["is_limit_down"]) and pct > dn_pct + sus_tol:
             suspicious.append(row)
 
-    # --- 子检查 4：band 模型过期 -------------------------------------------
+    # --- 子检查 4：high 越过当日板幅上限 -----------------------------------
+    # 语义已变：_band 日期感知后代码与价格同口径，「band 模型过期」不再存在，
+    # stale 恒为空；越过当日上限即真实越界，归 impossible（ERROR）。
     stale_where, stale_args = _where(ctx)
     stale_extra = " AND " if stale_where else " WHERE "
     stale_rows = con.execute(
@@ -340,16 +338,13 @@ def run(con, ctx: Context) -> CheckResult:
         pre = float(r["pre_close"])
         high = float(r["high"])
         tol = _stale_tol_pp(pre)
-        up5 = _round_price(pre * 1.05)
-        up10 = _round_price(pre * 1.10)
-        up5_pct = (up5 / pre - 1) * 100
-        up10_pct = (up10 / pre - 1) * 100
+        band = _band(r["code"], bool(r["is_st"]), r["trade_date"])
+        up_band = _round_price(pre * (1 + band / 100.0))
+        up_band_pct = (up_band / pre - 1) * 100
         high_pct = (high / pre - 1) * 100
         row = dict(r)
-        if high_pct > up10_pct + tol:
+        if high_pct > up_band_pct + tol:
             impossible.append(row)
-        elif high_pct > up5_pct + tol:
-            stale.append(row)
 
     (stale_listed, stale_top, stale_collapsed_codes,
      stale_collapsed_rows) = _aggregate_by_code(stale, ctx)
@@ -449,6 +444,7 @@ def run(con, ctx: Context) -> CheckResult:
         return shown, max(0, len(src) - len(shown)), len(src)
 
     if stale:
+        # 保留分支以维持输出结构；_band 日期感知后 stale 恒为空，正常不会进入。
         samples, truncated, total_codes = _stale_samples(stale_listed, stale_top)
         imp = _stale_impact(stale, stale_collapsed_codes)
         imp.update({"listed_codes": len(stale_listed),
@@ -456,9 +452,9 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="band_model_stale", severity="WARN",
             entity="st_main_board",
-            message=(f"{len(stale)} 行（{imp['codes']} 码）主板 ST 价格越过 5% 上限但"
-                     f"未越过 10% 上限：按 ST 推算应为 5%，实际价格遵守 10% 上限，"
-                     f"疑似 band 模型过期（{ST_BAND_WIDEN_DATE} 起沪深主板 ST 同断点放宽到 10%）。"
+            message=(f"{len(stale)} 行（{imp['codes']} 码）主板 ST 的 high 落在"
+                     "当日板幅上限之内但曾被判定为口径过期；band 模型已日期感知，"
+                     "此类别预期恒为 0，出现即需排查 _band 的日期口径。"
                      f"另有 {stale_collapsed_codes} 码越界行数 <5 已折叠仅计数"
                      f"（共 {stale_collapsed_rows} 行）；"
                      f"样本给出 {len(samples)}/{total_codes} 码"
@@ -466,8 +462,7 @@ def run(con, ctx: Context) -> CheckResult:
                      + "。"),
             impact=imp,
             samples=samples or [_stale_fallback_sample(stale)],
-            note=("只报口径过期，不改 is_st、不改任何数据；is_limit_up/down 在该断点后"
-                  "被系统性错标，需在回填收尾时统一重算（restamp_limit_flags），本检查不做"),
+            note="只报口径，不改 is_st、不改任何数据",
         ))
     if impossible:
         samples, truncated, total_codes = _stale_samples(imp_listed, imp_top)
@@ -477,11 +472,12 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="band_model_impossible", severity="ERROR",
             entity="st_main_board",
-            message=(f"{len(impossible)} 行（{imp['codes']} 码）主板 ST 的 high 越过 10% 上限："
-                     "band 模型过期无法解释，ST 身份与价格带宽真的不符（疑似 is_st 标记错）"),
+            message=(f"{len(impossible)} 行（{imp['codes']} 码）主板 ST 的 high 越过"
+                     "当日板幅上限（按日期感知的 _band 推算）：真实越界，"
+                     "ST 身份与价格带宽不符（疑似 is_st 标记错）"),
             impact=imp,
             samples=samples or [_stale_fallback_sample(impossible)],
-            note="ST 却在 20% 板等情形；需人工核对 is_st 来源",
+            note="high 口径越界（收盘未越界也会命中）；需人工核对 is_st 来源",
         ))
     if not res.findings:
         res.notes.append("标记与价格一致，未发现越过板别上限的交易日")

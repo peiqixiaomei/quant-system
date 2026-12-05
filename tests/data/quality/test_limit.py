@@ -254,7 +254,7 @@ def _stale_finding(res, kind="band_model_stale"):
 
 
 def test_band_stale_old_band_5pct_ok(con):
-    """旧口径：2026-07-03 high 恰好封在 5% 限价 → 不报。"""
+    """断点前：2026-07-03 high 恰好封在 5% 限价 → 不报。"""
     insert_rows(con, [_st_stale_row(trade_date="2026-07-03", pre_close=10.0,
                                     high=10.5, close=10.5)])
     res = limit.run(con, Context())
@@ -262,20 +262,19 @@ def test_band_stale_old_band_5pct_ok(con):
     assert res.metrics["band_model_stale_rows"] == 0
 
 
-def test_band_stale_new_band_warn(con):
-    """新口径：2026-07-06 high 越过 5% 但 ≤10% → WARN 且列出该码。"""
+def test_band_stale_new_band_within_10pct_not_reported(con):
+    """断点后：2026-07-06 high 越过 5% 但 ≤10% → 当日板幅已是 10%，不报 stale。"""
     insert_rows(con, [_st_stale_row(trade_date="2026-07-06", high=10.8)])
     res = limit.run(con, Context())
-    f = _stale_finding(res)
-    assert f is not None and f.severity == "WARN"
-    assert "疑似 band 模型过期" in f.message
-    assert f.impact["codes"] == 1 and f.impact["rows"] == 1
-    assert f.impact["date_start"] == "2026-07-06"
-    assert any(s.get("code") == "000001.SZ" for s in f.samples)
+    assert _stale_finding(res) is None
+    assert _stale_finding(res, "band_model_impossible") is None
+    assert res.metrics["band_model_stale_rows"] == 0
+    assert res.metrics["band_model_stale_candidate_rows"] == 1
+    assert res.metrics["band_model_impossible_rows"] == 0
 
 
 def test_band_stale_impossible_is_error(con):
-    """high 越过 10% 上限 → ERROR。"""
+    """high 越过当日 10% 上限 → ERROR。"""
     insert_rows(con, [_st_stale_row(trade_date="2026-07-06", high=11.2,
                                     close=11.2)])
     res = limit.run(con, Context())
@@ -301,7 +300,7 @@ def test_band_stale_boundaries_excluded(con):
                   close=11.2, open_=10.0, high=11.2, low=10.0, is_st=0),
         stock_row(code="300001.SZ", trade_date="2026-07-06", pre_close=10.0,
                   close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
-        # 302 创业板 ST：20% 板，不参与 5%→10% 判定
+        # 302 创业板 ST：20% 板，不参与主板 ST 判定
         stock_row(code="302001.SZ", trade_date="2026-07-06", pre_close=10.0,
                   close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
         stock_row(code="000003.SZ", trade_date="2026-07-06", pre_close=10.0,
@@ -314,26 +313,47 @@ def test_band_stale_boundaries_excluded(con):
 
 
 def test_band_stale_includes_sh_main_board(con):
-    """沪市主板 ST 与深市同断点：越过 5% 但 ≤10% 同样计入 band_model_stale。"""
+    """沪市主板 ST 与深市同断点，按当日板幅判定。
+
+    断点当天（2026-07-06）板幅已是 10%：high 越过 5% 但 ≤10% 不报 stale；
+    断点前（2026-07-03）板幅 5%：同样的 high 是真越界 → impossible（ERROR）。
+    """
     insert_rows(con, [_st_stale_row(code="600001.SH", trade_date="2026-07-06",
                                     high=10.8, close=10.5)])
     res = limit.run(con, Context())
-    f = _stale_finding(res)
-    assert f is not None and f.severity == "WARN"
-    assert f.impact["codes"] == 1 and f.impact["rows"] == 1
-    assert any(s.get("code") == "600001.SH" for s in f.samples)
+    assert _stale_finding(res) is None
+    assert _stale_finding(res, "band_model_impossible") is None
+    assert res.metrics["band_model_stale_rows"] == 0
+
+    insert_rows(con, [_st_stale_row(code="600002.SH", trade_date="2026-07-03",
+                                    high=10.8, close=10.5)])
+    res = limit.run(con, Context())
+    assert _stale_finding(res) is None
+    f = _stale_finding(res, "band_model_impossible")
+    assert f is not None and f.severity == "ERROR"
+    assert any(s.get("code") == "600002.SH" for s in f.samples)
 
 
-def test_band_stale_aggregation_and_collapse(con):
+def test_band_stale_after_widen_sz_5_to_10pct_not_reported(con):
+    """深市断点后：越过 5% 但 ≤10% → 不报 stale。"""
+    insert_rows(con, [_st_stale_row(code="000001.SZ", trade_date="2026-07-06",
+                                    high=10.8, close=10.5)])
+    res = limit.run(con, Context())
+    assert _stale_finding(res) is None
+    assert _stale_finding(res, "band_model_impossible") is None
+    assert res.metrics["band_model_stale_rows"] == 0
+
+
+def test_band_impossible_aggregation_and_collapse(con):
     """2 行越界的码只计数不单列；6 行的码单列。"""
     rows = [_st_stale_row(code="000001.SZ", trade_date=f"2026-07-{d:02d}",
-                          high=10.8, close=10.5)
+                          high=11.5, close=10.5)
             for d in (6, 7, 8, 9, 10, 13)]
     rows += [_st_stale_row(code="000002.SZ", trade_date=f"2026-07-{d:02d}",
-                           high=10.8, close=10.5) for d in (6, 7)]
+                           high=11.5, close=10.5) for d in (6, 7)]
     insert_rows(con, rows)
     res = limit.run(con, Context())
-    f = _stale_finding(res)
+    f = _stale_finding(res, "band_model_impossible")
     assert f is not None
     assert f.impact["rows"] == 8 and f.impact["codes"] == 2
     assert f.impact["collapsed_codes"] == 1
