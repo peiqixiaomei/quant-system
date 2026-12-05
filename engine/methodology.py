@@ -234,6 +234,7 @@ def verdict(
     random_bench: dict | None,
     costs_by_signal: dict,
     strategy_universe_by_signal: dict | None = None,
+    random_bench_by_signal: dict | None = None,
 ) -> dict:
     """明确回答：原结论「信号无效」是更强、被推翻、还是仍不确定。
 
@@ -268,14 +269,15 @@ def verdict(
                 break
         rob = robustness_by_signal.get(r.get("signal"), {})
         cost = costs_by_signal.get(r.get("signal"), {})
+        bench = (random_bench_by_signal or {}).get(r.get("signal"), random_bench)
         su = (strategy_universe_by_signal or {}).get(r.get("signal"), {})
         su_positive = su.get("n", 0) > 0 and (su.get("positive") or 0) / su["n"] >= 0.95
         if (
             bh_p is not None
             and bh_p <= 0.05
             and not rob.get("fragile_params")
-            and random_bench
-            and (random_bench.get("percentile") or 0) >= 0.95
+            and bench
+            and (bench.get("percentile") or 0) >= 0.95
             and cost.get("death") is None
             and su_positive
         ):
@@ -322,7 +324,7 @@ def checks() -> dict:
             "execution": "T+1 开盘成交，Matcher 硬断言 exec_date > signal_date",
             "benchmark": "基准只用同一日期的收盘价，不参与策略决策",
             "random": "随机基准与 bootstrap 只读收盘价，seed 固定并写入 payload",
-            "tests": "tests/engine/test_lookahead.py 的 10 个未来函数测试必须全过",
+            "tests": "tests/engine/test_lookahead.py 的 9 个未来函数测试项必须全过",
         },
     }
 

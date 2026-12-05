@@ -1,4 +1,4 @@
-"""T12 信号回测报告生成器（契约 v0.2 主数据，可复现）。
+"""T12 信号回测报告生成器（契约 v0.3 主数据，可复现）。
 
     python -m engine.report --db <quant.db> \
         --aux-db <aux.db> \
@@ -307,6 +307,7 @@ def _summarize_evidence(
             random_bench,
             {e["signal"]: e["cost"] for e in evidence},
             {e["signal"]: e["strategy_universe_bootstrap"] for e in evidence},
+            {e["signal"]: e["random_benchmark"] for e in evidence},
         ),
     }
 
@@ -1104,7 +1105,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
 
     _render_methodology_sections(a, payload)
 
-    a("## 4. 可复现性")
+    a("## 9. 可复现性")
     a("")
     a("同一命令跑两次，指标逐位一致。对照 hash 如下：")
     a("")
@@ -1133,7 +1134,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("    --compare run2.json --out-md engine/docs/backtest-report.md")
     a("```")
     a("")
-    a("## 5. 防未来函数")
+    a("## 10. 防未来函数")
     a("")
     a(
         "- 信号在 T 日收盘后生成，`signals` 侧 `view.as_of == T`，任何 `trade_date > T` "
@@ -1146,11 +1147,12 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     )
     a("- `Matcher` 硬断言 `exec_date > signal_date`，T 日信号不可能 T 日成交。")
     a(
-        "- 测试：`pytest tests/engine -q -k future` 与 `pytest tests -q` 全过"
+        "- 测试：`pytest tests/engine/test_lookahead.py -q`（9 个测试项）与 "
+        "`pytest tests -q` 全过"
         "（含未来数据扰动不变性：污染 cut 日之后的价格，cut 日之前净值逐位相同）。"
     )
     a("")
-    a("## 6. 改动清单")
+    a("## 11. 改动清单")
     a("")
     a("| 文件 | 说明 |")
     a("| --- | --- |")
