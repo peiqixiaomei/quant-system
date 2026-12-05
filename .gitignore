@@ -1,0 +1,19 @@
+# 本地数据文件（行情库体积大，不入 git）
+data/quant.db
+data/quant.db-wal
+data/quant.db-shm
+data/*.duckdb
+data/*.duckdb.wal
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 迁移/增量临时产物
+data/**/*.log
+data/**/*.tmp
