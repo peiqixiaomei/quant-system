@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-06T00:12:04",
+  "generated_at": "2026-12-06T00:21:34",
   "stamp": "20261206",
   "config": {
     "board_min": 3,
@@ -48,7 +48,7 @@
     "days_2023": 129
   },
   "stock_daily": {
-    "codes": 1273
+    "codes": 1313
   },
   "ladder": {
     "overall": [
@@ -2236,13 +2236,13 @@
   },
   "h1_coverage": {
     "pool_codes": 3649,
-    "covered_codes": 1029,
-    "code_coverage": 0.28199506714168265,
-    "row_join_rate": 0.3949384477201881,
+    "covered_codes": 1063,
+    "code_coverage": 0.29131268840778296,
+    "row_join_rate": 0.4080678395942305,
     "by_prefix": {
       "002": {
-        "rate": 0.7826901780390152,
-        "joined": 9188,
+        "rate": 0.8250276854928018,
+        "joined": 9685,
         "rows": 11739
       },
       "600": {

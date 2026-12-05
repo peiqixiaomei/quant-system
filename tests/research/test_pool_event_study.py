@@ -482,7 +482,7 @@ def test_confirmatory_mode_reports_insufficient_sample_before_any_forward_day(tm
     )
     path = _write_db(tmp_path / "noforward.db", pd.DataFrame(rows), bars)
     result = run_h1(path, confirmatory=True)
-    assert result["mode"] == "confirmatory"
+    assert result["mode"] == "confirmatory-deferred"
     assert result["status"] == "insufficient_sample"
     assert result["window"] is None
     assert "after" in result["reason"]
@@ -526,13 +526,13 @@ def test_second_confirmatory_run_is_demoted_to_exploratory(tmp_path: Path, monke
     monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
     db = _forward_db(tmp_path / "forward.db")
 
-    first = h1.run_h1(db, force=True, confirmatory=True)
+    first = h1.run_h1(db, confirmatory=True)
     assert ledger.is_file()
     assert first["spent_now"] is True
     assert first["already_spent"] is None
     assert first["test"]["status"] in {"tested_pass", "tested_fail"}
 
-    second = h1.run_h1(db, force=True, confirmatory=True)
+    second = h1.run_h1(db, confirmatory=True)
     assert second["mode"] == "exploratory"
     assert second["test"]["status"] == "exploratory"
     assert second["already_spent"] is not None
@@ -549,9 +549,96 @@ def test_ledger_records_window_and_snapshot_sha(tmp_path: Path, monkeypatch):
     ledger = tmp_path / ".h1_confirmatory_run"
     monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
     db = _forward_db(tmp_path / "forward2.db")
-    h1.run_h1(db, force=True, confirmatory=True)
+    h1.run_h1(db, confirmatory=True)
 
     text = ledger.read_text(encoding="utf-8")
     assert "window=2026-12-07.." in text
     assert "snapshot_sha256=" in text
     assert len(text.splitlines()) == 4
+
+
+def test_force_and_confirmatory_are_mutually_exclusive(tmp_path: Path):
+    """--force must not let a board-biased sample burn the confirmatory window."""
+    import research.pool_h1 as h1
+
+    rows = [
+        {
+            "code": "000001.SZ",
+            "trade_date": "2024-03-01",
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+    ]
+    bars = pd.DataFrame(
+        [
+            {
+                "code": "000001.SZ",
+                "trade_date": str(d.date()),
+                "open": 10.0,
+                "pre_close": 9.9,
+                "is_st": 0,
+            }
+            for d in CAL[:12]
+        ]
+    )
+    path = _write_db(tmp_path / "biased2.db", pd.DataFrame(rows), bars)
+    with pytest.raises(ValueError) as excinfo:
+        h1.run_h1(path, force=True, confirmatory=True)
+    assert "does not accept a degraded sample" in str(excinfo.value)
+
+
+def test_empty_confirmatory_sample_does_not_write_ledger(tmp_path: Path, monkeypatch):
+    """A window with no fillable entry is not consumed."""
+    import research.pool_h1 as h1
+
+    ledger = tmp_path / ".h1_confirmatory_run"
+    monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
+    calendar = pd.bdate_range("2026-12-07", periods=20)
+    rows = [
+        {
+            "code": f"000{i:03d}.SZ",
+            "trade_date": str(calendar[0].date()),
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+        for i in range(40)
+    ]
+    # Every open is at the limit-up price, so the matcher rejects every buy.
+    bars = pd.DataFrame(
+        [
+            {
+                "code": f"000{i:03d}.SZ",
+                "trade_date": str(d.date()),
+                "open": 11.0,
+                "pre_close": 10.0,
+                "is_st": 0,
+            }
+            for i in range(40)
+            for d in calendar
+        ]
+    )
+    path = _write_db(tmp_path / "nofill.db", pd.DataFrame(rows), bars)
+    result = h1.run_h1(path, confirmatory=True)
+    assert result["test"]["status"] == "insufficient_sample"
+    assert result["spent_now"] is False
+    assert not ledger.exists()
+
+
+def test_thin_confirmatory_sample_does_not_write_ledger(tmp_path: Path, monkeypatch):
+    """n below the floor cannot produce a verdict, so it must not consume the window."""
+    import research.pool_h1 as h1
+
+    ledger = tmp_path / ".h1_confirmatory_run"
+    monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
+    db = _forward_db(tmp_path / "thin.db", codes=5)
+    result = h1.run_h1(db, confirmatory=True)
+    assert result["test"]["status"] == "insufficient_sample"
+    assert result["test"]["n"] == 5
+    assert result["spent_now"] is False
+    assert not ledger.exists()
+    # The numbers are still reported so the reader can see how thin it was.
+    assert result["test"]["n"] < h1.MIN_SAMPLE_N

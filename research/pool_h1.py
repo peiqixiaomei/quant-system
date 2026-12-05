@@ -65,6 +65,13 @@ from research.pool_study import (
 #: refused by default.  The number is a gate, not a target.
 MIN_CODE_COVERAGE = 0.90
 
+#: Minimum number of fillable entries before a confirmatory verdict is allowed.
+#: Below this the t distribution's tails are too thick for a single test to say
+#: anything: at n=30 the 5% critical value is about 2.05 versus 1.96 for the
+#: normal, so a small sample mostly buys noise with a real chance of a
+#: spurious ``tested_pass``.  The number is a gate, not a target.
+MIN_SAMPLE_N = 30
+
 #: The date this plan was frozen.  Anything at or before it has been looked at
 #: during development, so results on it are ``exploratory`` by construction.
 #: Only trading days strictly after this date can carry a confirmatory p-value,
@@ -188,6 +195,19 @@ def run_h1(
     cfg = H1Config()
     wide, daily = load_returns(db)
     coverage = code_coverage(data, daily)
+
+    # ``--force`` means "study this subset anyway" and only makes sense for the
+    # exploratory windows.  Combining it with ``--confirmatory`` would let a
+    # 28%-covered sample burn the one confirmatory run, so the two are mutually
+    # exclusive rather than one relaxing the other.
+    if confirmatory and force:
+        raise ValueError(
+            "confirmatory mode does not accept a degraded sample: "
+            f"pool code coverage is {coverage['code_coverage']:.1%} "
+            f"(need {MIN_CODE_COVERAGE:.0%}) and --force is set. "
+            "Wait for the backfill instead of spending the confirmatory window "
+            "on a board-selected subset."
+        )
     if coverage["code_coverage"] < MIN_CODE_COVERAGE and not force:
         raise SystemExit(
             "refusing to spend the test window: pool code coverage is "
@@ -204,7 +224,7 @@ def run_h1(
         if window is None:
             return {
                 "generated_at": datetime.now().isoformat(timespec="seconds"),
-                "mode": "confirmatory",
+                "mode": "confirmatory-deferred",
                 "plan_frozen_on": PLAN_FROZEN_ON,
                 "config": cfg.as_dict(),
                 "coverage": coverage,
@@ -213,6 +233,7 @@ def run_h1(
                 f"forward bars to hold {cfg.hold_days} days",
                 "window": None,
                 "already_spent": spent,
+                "min_sample_n": MIN_SAMPLE_N,
             }
         start, end = window
         sample, counts = build_h1_sample(data, wide, daily, cfg, start=start, end=end)
@@ -221,11 +242,35 @@ def run_h1(
         # it later cannot become a fresh test either.
         label = EXPLORATORY_LABEL if spent else None
         result = h1_test(sample, fees, cfg, label=label)
-        if not spent:
+        # Only a real verdict consumes the window.  An empty or too-thin sample
+        # says nothing, so spending the window on it would waste the one run
+        # that matters.
+        verdict = result["status"] in {"tested_pass", "tested_fail"}
+        too_thin = not spent and verdict and result["n"] < MIN_SAMPLE_N
+        if too_thin:
+            result = {
+                "status": "insufficient_sample",
+                "n": result["n"],
+                "reason": f"only {result['n']} fillable entries; "
+                f"a confirmatory verdict needs at least {MIN_SAMPLE_N}",
+                "mean_excess": result["mean_excess"],
+                "t": result["t"],
+                "p_value": result["p_value"],
+            }
+        consumed = not spent and verdict and not too_thin
+        if consumed:
             _write_ledger(window=window, sha256=_snapshot_sha(db), n=result["n"])
+        if consumed:
+            mode = "confirmatory"
+        elif spent:
+            mode = "exploratory"
+        else:
+            # The window is still unspent; this attempt simply produced no
+            # verdict, so it must not read as either confirmation or demotion.
+            mode = "confirmatory-deferred"
         return {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
-            "mode": "confirmatory" if not spent else "exploratory",
+            "mode": mode,
             "plan_frozen_on": PLAN_FROZEN_ON,
             "config": cfg.as_dict(),
             "coverage": coverage,
@@ -233,7 +278,8 @@ def run_h1(
             "test": result,
             "attrition": counts,
             "already_spent": spent,
-            "spent_now": not spent,
+            "spent_now": consumed,
+            "min_sample_n": MIN_SAMPLE_N,
         }
 
     train, train_counts = build_h1_sample(
@@ -323,12 +369,14 @@ def render(result: dict[str, Any]) -> str:
 
 
 def _render_confirmatory(result: dict[str, Any]) -> list[str]:
+    floor = result.get("min_sample_n")
     if result.get("window") is None:
         lines = [
             "",
             f"**结论：`insufficient_sample`。** {result['reason']}",
             "",
-            "这不代表 H1 被否定，只代表前向窗口还没攒够样本。等交易日累积后重跑。",
+            "这不代表 H1 被否定，只代表前向窗口还没攒够样本。**窗口未被消耗**，"
+            "等交易日累积后可以再跑。",
             "",
         ]
         spent = result.get("already_spent")
@@ -344,6 +392,16 @@ def _render_confirmatory(result: dict[str, Any]) -> list[str]:
         "",
         f"前向窗口：{result['window'][0]} ~ {result['window'][1]}。",
     ]
+    if block["status"] == "insufficient_sample":
+        lines += [
+            f"**结论：`insufficient_sample`。** {block.get('reason', '')}",
+            "",
+            f"**窗口未被消耗。** 确认性判定要求至少 {floor} 个可成交样本，"
+            "少于这个数时 t 分布尾部太厚，单次检验没有说服力；"
+            "这次不写记录，攒够后可以再跑。",
+            "",
+        ]
+        return lines
     spent = result.get("already_spent")
     if spent:
         lines += [

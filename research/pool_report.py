@@ -427,7 +427,9 @@ def render_report(results: dict[str, Any]) -> str:
         "起点永远是冻结日之后第一个交易日，不能手工挑区间；执行前不得查看该窗口。"
         "「只跑一次」也由代码强制：首次执行会写 "
         "`research/docs/.h1_confirmatory_run`，之后的任何重跑自动降级为 `exploratory`，"
-        "且没有强制确认开关可以绕过。细节见 "
+        "没有强制确认开关。`--force` 与 `--confirmatory` 互斥，"
+        "可成交样本少于 30 或为空时不写记录、不消耗窗口。"
+        "**能绕过的只有主动删除那个记录文件**，它被 `.gitignore` 忽略、不随仓库分发。细节见 "
         "`research/docs/pool-event-study-C-plan.md`。",
         "",
         "## 5. 局限",
