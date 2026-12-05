@@ -3,8 +3,8 @@
 只做**收盘后批量**评估：每个交易日收盘后跑一次，产出预警实例落库，`GET /alerts` 读取。
 不做盘中轮询、不做实时推送、不接券商实盘。
 
-- 契约：`contracts/openapi.yaml` v0.3 只定义了 `GET /alerts`（收盘后批量预警结果），
-  响应 schema 尚未定义 → 见下文「待升契约」。**本包不改 `contracts/`。**
+- 契约：`GET /alerts` 已在 `contracts/openapi.yaml` v0.4 定稿；报告接口
+  `GET /reports` / `GET /reports/{date}` 见 v0.6（`contracts/CHANGELOG.md`）。
 - 数据：`stock_daily`（含 `is_st` 逐日历史、`turnover`、`adj_factor`）。
 - 表结构：`alerts/schema.sql`（`alert_rule` / `alert`）。
 
@@ -19,7 +19,12 @@ alerts/
   engine.py        # run_day / run_range + AlertStore（幂等 upsert）
   replay.py        # 历史回放：1/3/5 日超额、按日聚类 t 值（附 iid 对照）、胜率、触发频率
   runner.py        # CLI：list / run / replay
-  schema.sql       # 落库表结构
+  schema.sql       # 预警落库表结构
+
+  report.py        # 报告生成：确定性模板 + 数据填充（日报 / 研究报告）
+  reports.py       # 报告落库与构建入口（report 表，幂等 upsert）
+  reports_schema.sql  # 报告落库表结构
+  report_runner.py # 报告 CLI：build / show / list
 ```
 
 ## 设计要点
@@ -206,3 +211,37 @@ python -m alerts.runner replay --start 2024-01-02 --end 2026-12-04 --db <quant.d
 
 `--out` / `--save` 的库默认不入 git：后端默认读 `data/alerts.sqlite`，
 后缀 `.sqlite` 已被仓库 `.gitignore` 覆盖。
+
+## 收盘复盘与研究报告（B7 / M5）
+
+报告是**模板版**：确定性模板 + 数据填充，不接任何外部大模型 API，无网络依赖，
+在无 API key 的环境可完整生成。内容不含时间戳（时间只进独立的 `generated_at` 列），
+同输入重跑逐字节一致。
+
+```bash
+# 收盘复盘（涨跌分布 11 档 / 涨停梯队 / 炸板率 / 预警摘要 / 风险提示）
+python -m alerts.report_runner build --date 2026-12-04 \
+    --db C:/Users/qiaozhilaoge/orca/quant-data/quant.db --out data/reports.sqlite
+
+# 研究报告（当日触发规则归因 + 历史回放超额与按日聚类 t）
+python -m alerts.report_runner build --date 2026-12-04 --type research \
+    --db <quant.db> --out data/reports.sqlite
+
+python -m alerts.report_runner show --date 2026-12-04 --out data/reports.sqlite
+```
+
+口径要点：
+
+- **涨跌分布 11 档**：与 `backend/app/buckets.py` 同口径（左闭右开，无重叠无空隙），
+  只统计 `pct_chg` 非 NULL 的样本；报告同时给出 `total` / `sample` / `null_count`，
+  `sum_matches_sample` 为自洽检查。一致性由 `tests/backend/test_reports_api.py` 守护。
+- **涨停梯队**：来自 `limit_up_pool`（数据源涨停池，只覆盖部分股票）；首板=1、
+  二板=2、三板+=≥3，`board_count` 缺失单列。
+- **炸板率**：分子=`limit_type='break'` 家数，分母=`limit_type in ('up','break')` 家数；
+  另附按价格复算（封板/触板）的对照口径，两者来源不同不可混用。
+- **t 值**：研究报告只引用 `alerts/replay.py`（PR #14 合入）的按日聚类 `t_cluster`，
+  **不引用 iid t**；回放窗口显式写进报告，便于复算。
+- **落库幂等**：`report` 表主键 `(trade_date, report_type)`，同日重跑 upsert 覆盖同一行；
+  无数据日也照常落库，`has_data=0` 且正文写明「无数据」原因。
+- **无未来函数**：`Dataset.from_sqlite(..., end=trade_date)` 物理裁剪，报告只经
+  `MarketContext(as_of=trade_date)` 取数。
