@@ -1,12 +1,18 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.4.0
+  version: 0.6.0
   description: |
     量化系统对外 API 契约（B5 维护）。研究信号一律标注不可执行。
 
     v0.4 把 v0.3 的占位响应补成可校验的 schema：响应结构与 `backend/app/` 的实际
     返回逐字段对齐（来源见各 schema 的 description）。凡后端未返回的字段，本契约不声明。
+
+    v0.5 由 B5 的后端接口补齐占用（/paper/accounts/{id}/pnl、/market/latest-trade-date、
+    /market/daily 分页、paper_order 拆 order_date/fill_date），本版（v0.6）接续。
+    v0.6 只追加 `/reports` 与 `/reports/{date}` 两段 paths 与对应 schema，
+    v0.4 已有的 paths 与 schema 未改动（避免与平台后端分支 rebase 冲突）。
+    报告内容由 `alerts/report_runner.py` 收盘后生成落库，接口只读取、不重算。
 servers:
   - url: http://127.0.0.1:8000
 
@@ -138,6 +144,37 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PaperAccountDetail' }
         '404': { description: 未知账户 }
+
+  # ---- v0.6 新增：收盘复盘 / 研究报告（只追加，不改动以上 paths）
+  /reports:
+    get:
+      summary: 已落库报告列表（收盘复盘 / 研究报告）
+      parameters:
+        - name: report_type
+          in: query
+          schema: { type: string, enum: [daily_review, research] }
+          description: 按报告类型过滤
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000 } }
+      responses:
+        '200':
+          description: 报告列表（按 trade_date 倒序）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportList' }
+        '422': { description: report_type 非法 }
+
+  /reports/{date}:
+    get:
+      summary: 某交易日的已落库报告（不重算）
+      parameters:
+        - { name: date, in: path, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: 该日报告；无记录时 count=0 且 reports 为空数组（不是错误）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportBundle' }
+        '422': { description: 日期格式非法 }
 
 components:
   schemas:
@@ -399,3 +436,79 @@ components:
         positions:
           type: array
           items: { $ref: '#/components/schemas/PaperPosition' }
+
+    # ---- v0.6 新增 schema（只追加）
+    Report:
+      type: object
+      description: |
+        `report` 表行（alerts/reports_schema.sql），由 `alerts/report_runner.py` 生成落库。
+        `content` 为确定性内容（稳定排序、无时间戳）；`generated_at` 独立字段，
+        不进入 content，因此同输入重跑 content/markdown 逐字节一致。
+      required:
+        [trade_date, report_type, schema_version, data_as_of, has_data, disclaimer,
+         content, markdown, generated_at]
+      properties:
+        trade_date: { type: string, format: date }
+        report_type: { type: string, enum: [daily_review, research] }
+        schema_version: { type: string, description: 报告内容 schema 版本，当前 1.0 }
+        data_as_of:
+          type: string
+          format: date
+          description: 报告数据截至日，恒等于 trade_date（无未来函数）
+        has_data:
+          type: boolean
+          description: false 表示当日 canonical 无行情数据，content 内写明 no_data_reason
+        disclaimer: { type: string, description: 固定文案「研究参考 · 不可执行 · 未回测」 }
+        content:
+          type: object
+          additionalProperties: true
+          description: |
+            报告正文结构（键随 report_type 不同）：
+            - daily_review：`breadth`（11 档分档口径+家数+up/down/flat/null_count）、
+              `limit_ladder`（首板/二板/三板+ 家数、board_counts、`break_rate`
+              {numerator, denominator, value, spec}、`price_check` 价格复算对照）、
+              `alerts`（按 severity 与按规则分组计数 + 代表标的）、`signals`、
+              `risk_notes`、`universe`；
+            - research：`t_method`（按日聚类口径，只引用 t_cluster）、`replay_window`、
+              `rules`（当日触发规则的 hits_on_date/symbols_on_date 与
+              `history.by_horizon[].{n, samples, clusters, excess_pct,
+              excess_se_cluster_pct, t_cluster}`）、`untriggered_rules`、`risk_notes`。
+            两类都含 `has_data` / `no_data_reason` / `data_as_of` / `disclaimer`。
+        markdown: { type: string, description: 同 content 渲染的 markdown，同样不含时间戳 }
+        generated_at:
+          type: string
+          description: 生成时刻（UTC），仅供审计；不参与同输入对比
+
+    ReportBundle:
+      type: object
+      description: "`GET /reports/{date}` 响应（backend/app/reports_api.py `get_report`）"
+      required: [trade_date, count, source, store, disclaimer, reports]
+      properties:
+        trade_date: { type: string, format: date }
+        count: { type: integer }
+        source:
+          type: string
+          enum: [db, missing]
+          description: missing 表示报告库不存在（尚未生成过），不是错误
+        store: { type: string }
+        disclaimer: { type: string }
+        reports:
+          type: array
+          description: 按 report_type 升序；无记录时为空数组
+          items: { $ref: '#/components/schemas/Report' }
+
+    ReportList:
+      type: object
+      description: "`GET /reports` 响应（backend/app/reports_api.py `list_reports`）"
+      required: [count, source, store, disclaimer, reports]
+      properties:
+        count: { type: integer }
+        source:
+          type: string
+          enum: [db, missing]
+        store: { type: string }
+        disclaimer: { type: string }
+        reports:
+          type: array
+          description: 按 trade_date 倒序、同日按 report_type 升序
+          items: { $ref: '#/components/schemas/Report' }

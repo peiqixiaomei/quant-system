@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import alerts_api
 from . import business
 from . import db
+from . import reports_api
 from .buckets import BUCKETS, histogram
 from . import signals_api
 
@@ -148,6 +149,28 @@ def alerts_list(
     return alerts_api.list_alerts(
         date=date, start=start, end=end, rule_id=rule_id, symbol=symbol, limit=limit
     )
+
+
+# ---------------------------------------------------------------- /reports
+@app.get("/reports")
+def reports_list(
+    report_type: str | None = Query(None, description="daily_review | research"),
+    limit: int | None = Query(None, ge=1, le=5000, description="最多返回条数"),
+):
+    # 契约 v0.6：读 alerts.reports 落库结果，不在请求时重算。
+    if report_type is not None and report_type not in ("daily_review", "research"):
+        raise HTTPException(422, "report_type 必须是 daily_review 或 research")
+    return reports_api.list_reports(report_type=report_type, limit=limit)
+
+
+@app.get("/reports/{date}")
+def reports_get(date: str):
+    # 契约 v0.6：某交易日已落库的报告（按 report_type 排序）；无记录时 count=0。
+    try:
+        Date.fromisoformat(date)
+    except ValueError:
+        raise HTTPException(422, "date 必须是 YYYY-MM-DD")
+    return reports_api.get_report(date)
 
 
 # ---------------------------------------------------------------- /backtest
