@@ -49,15 +49,22 @@ def _coverage_banner(results: dict[str, Any]) -> list[str]:
     main = boards.get("SZ main", 0) + boards.get("SH main", 0)
     growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
     pool_main = pool_boards.get("SZ main", 0) + pool_boards.get("SH main", 0)
+    pool_growth = pool - pool_main
+    if growth == 0 and pool_growth == 0:
+        growth_note = "创业板/科创板完全缺席"
+    elif growth <= 5 or pool_growth <= 5:
+        growth_note = "科技/成长板块基本缺席"
+    else:
+        growth_note = "成长板块覆盖仍然有限"
     return [
         "> **样本覆盖声明（先读这条）**",
         ">",
         f"> 本报告基于 {total} 只股票的**部分回填**快照，合格池 {pool} 只"
         f"（主板 {pool_main} 只、创业板/科创板 "
-        f"{pool - pool_main} 只）。"
+        f"{pool_growth} 只）。"
         f"全市场约 5,300 只，回填按代码字典序推进，"
         f"当前主板 {main} 只、创业板/科创板仅 {growth} 只，"
-        "因此**科技/成长板块基本缺席**。",
+        f"因此**{growth_note}**。",
         ">",
         "> 股票池取自**当前在市名单**，已退市股票不在池内，存在幸存者偏差；"
         f"`is_st` 有 {sample['all_null_st_codes']} 只全为 NULL 被剔除。"
@@ -416,8 +423,10 @@ def render_report(results: dict[str, Any]) -> str:
         *_coverage_banner(results),
         "## 1. 摘要",
         "",
-        "本轮在快照 771 只（合格池 579 只，全部深市主板）、2020-09 至 2026-12 上"
-        "检验了 5 个因子；"
+        f"本轮在快照 {snap['codes']} 只（合格池 {sample['pool_codes']} 只，"
+        f"{_boards(sample['pool_boards'])}）、"
+        f"{snap['start'][:7]} 至 {snap['end'][:7]} 上检验了 "
+        f"{len(results['factors'])} 个因子；"
         "结论只以 test 窗口为准，且受样本窄、时间短、幸存者偏差限制，"
         "**不具统计显著性意义上的可交易结论**。",
         "",
@@ -504,14 +513,20 @@ def render_report(results: dict[str, Any]) -> str:
             "",
             "## 5. 样本局限（必读）",
             "",
-            "- **覆盖仅深市主板**：本快照实际只覆盖深市主板，创业板/科创板/沪市"
-            f"合计仅 {snap['codes'] - sample['boards'].get('SZ main', 0)} 只且 `is_st` "
-            "全空被剔除；因此所有结论仅代表深市主板样本，不能外推到全 A 股，"
-            "尤其不能代表成长/科技板块。",
+            f"- **板块覆盖不全**：快照 {snap['codes']} 只中，深市主板 "
+            f"{sample['boards'].get('SZ main', 0)} 只、沪市主板 "
+            f"{sample['boards'].get('SH main', 0)} 只、创业板 "
+            f"{sample['boards'].get('ChiNext', 0)} 只、科创板 "
+            f"{sample['boards'].get('STAR', 0)} 只；非深市主板样本的 `is_st` 全空，"
+            f"合格池 {sample['pool_codes']} 只中非深市主板 "
+            f"{sample['pool_codes'] - sample['pool_boards'].get('SZ main', 0)} 只。"
+            "因此结论不能外推到全 A 股，尤其不能代表成长/科技板块。",
             "- **幸存者偏差**：股票名单仍取自当前在市列表，已退市股票不在池内，"
-            "任何因子都会显得偏好；面板并非纯存活样本（22 只在快照结束前中断，"
-            "其中 14 只最后观测为 ST，与退市/长期停牌一致），但名单层面的偏差依然存在。",
-            "- 当前合格池只有 579 只、回填仍在进行，横截面窄、时间短；"
+            "任何因子都会显得偏好；面板并非纯存活样本"
+            f"（{sample['ended_early']} 只在快照结束前中断，其中 "
+            f"{sample['ended_last_st']['st']} 只最后观测为 ST，"
+            "与退市/长期停牌一致），但名单层面的偏差依然存在。",
+            f"- 当前合格池只有 {sample['pool_codes']} 只、回填仍在进行，横截面窄、时间短；"
             "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。",
             "- 未考虑涨跌停不可成交、停牌与冲击成本；交易成本只做了按换手线性计费的"
             "敏感性表（5/10/20/30bp 单边），未建模冲击成本、借券费用与滑点，"
@@ -522,8 +537,9 @@ def render_report(results: dict[str, Any]) -> str:
             "- 规模中性化使用**推导的流通市值**（`volume/(turnover/100) * close/adj_factor`），"
             "推导值有噪声、增发/解禁会跳变；行业版本使用当前行业快照，存在前视；"
             "`log(amount)` 版本只是流动性代理。",
-            "- `is_st` 有 278,058 行 NULL、187 只全 NULL；ST 结论只覆盖有历史的部分。",
-            "- 2020-09-30 是库内左截断起点，上市满 60 日按库内首行推算，"
+            f"- `is_st` 有 {sample['st_null_rows']:,} 行 NULL、"
+            f"{sample['all_null_st_codes']} 只全 NULL；ST 结论只覆盖有历史的部分。",
+            f"- {snap['start']} 是库内左截断起点，上市满 60 日按库内首行推算，"
             "不是真实上市日。",
             "",
             "## 6. 复现命令",

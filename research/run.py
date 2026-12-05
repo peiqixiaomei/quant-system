@@ -156,6 +156,7 @@ def _sample_composition(market: MarketData) -> dict[str, object]:
         "boards": boards.value_counts().to_dict(),
         "pool_codes": int(pool_ever.sum()),
         "pool_boards": boards[pool_ever.values].value_counts().to_dict(),
+        "st_null_rows": int(market.frame["is_st"].isna().sum()),
         "all_null_st_codes": int(all_null.sum()),
         "all_null_st_boards": boards[all_null.values].value_counts().to_dict(),
         "ended_early": int(ended.sum()),

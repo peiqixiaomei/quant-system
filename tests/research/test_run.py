@@ -68,11 +68,19 @@ def test_raw_distinct_serializes_only_small_value_sets():
     assert continuous == {"raw_distinct_count": 500}
 
 
-def _sample(total_main: int, total_growth: int, pool: int, null_st: int) -> dict:
+def _sample(
+    total_main: int,
+    total_growth: int,
+    pool: int,
+    null_st: int,
+    pool_growth: int = 0,
+) -> dict:
     return {
         "boards": {"SZ main": total_main, "ChiNext": total_growth},
         "pool_codes": pool,
-        "pool_boards": {"SZ main": pool},
+        "pool_boards": {"SZ main": pool - pool_growth, "ChiNext": pool_growth}
+        if pool_growth
+        else {"SZ main": pool},
         "all_null_st_codes": null_st,
     }
 
@@ -89,4 +97,12 @@ def test_coverage_banner_states_actual_counts_and_survivorship():
 
 def test_coverage_banner_flags_growth_board_absence():
     banner = "\n".join(_coverage_banner({"sample": _sample(768, 0, 579, 187)}))
-    assert "科技/成长板块基本缺席" in banner
+    assert "创业板/科创板完全缺席" in banner
+
+
+def test_coverage_banner_softens_wording_when_growth_board_is_covered():
+    banner = "\n".join(
+        _coverage_banner({"sample": _sample(3000, 1500, 4000, 10, pool_growth=1500)})
+    )
+    assert "成长板块覆盖仍然有限" in banner
+    assert "完全缺席" not in banner

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T21:11:49",
+  "generated_at": "2026-12-05T21:18:55",
   "snapshot": {
     "path": "C:\\Users\\qiaozhilaoge\\AppData\\Local\\Temp\\factor-research-20261205-194852.db",
     "rows": 1064264,
@@ -63,6 +63,7 @@
     "pool_boards": {
       "SZ main": 579
     },
+    "st_null_rows": 278058,
     "all_null_st_codes": 187,
     "all_null_st_boards": {
       "SZ main": 180,
