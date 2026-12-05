@@ -26,11 +26,52 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from research.data import export_snapshot
+from research.data import SnapshotInfo, export_snapshot, snapshot_info
 from research.run import main as run_main
 
 MONO_THRESHOLD = 0.4
 MONO_TOLERANCE = 1e-9
+SNAPSHOT_DIR = Path.home() / "orca" / "quant-data" / "snapshots"
+
+
+def snapshot_name(info: SnapshotInfo, stamp: str) -> str:
+    """Final archive name: date, code count, then the first 8 sha characters.
+
+    The code count makes "is this the full sample?" readable at a glance; the
+    sha only answers "was this file modified?".
+    """
+    return f"quant-{stamp}-{info.codes}-{info.sha256[:8]}.db"
+
+
+def export_named_snapshot(
+    src: Path, dest_dir: Path, stamp: str
+) -> tuple[Path, SnapshotInfo]:
+    """Export to a temporary name, then rename to include the measured sha.
+
+    The sha is only known after the copy, so the file is written under a
+    ``.partial`` name, hashed, then renamed.  The renamed file is re-checked
+    for existence and unchanged size; the sha is re-verified as well, so a
+    failed rename cannot leave a mislabelled archive behind.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    temporary = dest_dir / f".quant-{stamp}.partial.db"
+    temporary.unlink(missing_ok=True)
+    info = export_snapshot(src, temporary)
+    final = dest_dir / snapshot_name(info, stamp)
+    if final.exists():
+        temporary.unlink(missing_ok=True)
+        raise FileExistsError(f"destination snapshot already exists: {final}")
+    temporary.rename(final)
+    if not final.is_file():
+        raise FileNotFoundError(f"rename did not produce {final}")
+    checked = snapshot_info(final)
+    if checked.size_bytes != info.size_bytes or checked.sha256 != info.sha256:
+        raise ValueError(
+            "snapshot changed during rename: "
+            f"before size/sha={info.size_bytes}/{info.sha256[:8]}, "
+            f"after={checked.size_bytes}/{checked.sha256[:8]}"
+        )
+    return final, checked
 
 
 def _fmt(value: Any, digits: int = 4) -> str:
@@ -162,7 +203,16 @@ def main(argv: list[str] | None = None) -> int:
         "--snapshot",
         type=Path,
         default=None,
-        help="where to write the exported snapshot (default: temp, dated)",
+        help=(
+            "where to write the exported snapshot (default: "
+            "~/orca/quant-data/snapshots/quant-<date>-<codes>-<sha8>.db)"
+        ),
+    )
+    parser.add_argument(
+        "--snapshot-dir",
+        type=Path,
+        default=SNAPSHOT_DIR,
+        help="directory for the archived snapshot (default: %(default)s)",
     )
     parser.add_argument(
         "--out",
@@ -188,15 +238,16 @@ def main(argv: list[str] | None = None) -> int:
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
 
     stamp = datetime.now().strftime("%Y%m%d")
-    snapshot = args.snapshot or Path(
-        f"{Path(__import__('tempfile').gettempdir())}/factor-snapshot-{stamp}.db"
-    )
     out = args.out or Path(__file__).resolve().parent / "docs" / (
         f"factor-report-{stamp}-full.md"
     )
 
     try:
-        info = export_snapshot(args.src, snapshot)
+        if args.snapshot is not None:
+            snapshot = args.snapshot
+            info = export_snapshot(args.src, snapshot)
+        else:
+            snapshot, info = export_named_snapshot(args.src, args.snapshot_dir, stamp)
     except (FileExistsError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
