@@ -1,0 +1,855 @@
+{
+  "schema": "data-quality-audit/1",
+  "generated_at": "2026-12-05 22:08:34",
+  "db": "C:/Users/qiaozhilaoge/orca/quant-data/quant.db",
+  "scope": {
+    "start": null,
+    "end": null,
+    "partial": true,
+    "samples": 5
+  },
+  "overall_ok": true,
+  "counts": {
+    "ERROR": 0,
+    "WARN": 3,
+    "INFO": 2
+  },
+  "checks": [
+    {
+      "id": "breadth_11buckets",
+      "title": "涨跌分布 11 档合计 = 当日有效样本数",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "days_scanned": 1496,
+        "days_bucket_sum_mismatch": 0,
+        "days_with_unparseable_pct": 0
+      },
+      "notes": [
+        "扫描 1496 个交易日，11 档合计均等于有效样本数"
+      ],
+      "findings": []
+    },
+    {
+      "id": "pct_chg_consistency",
+      "title": "close/pre_close-1 与 pct_chg 一致性",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "rows_checked": 1377786,
+        "rows_pct_missing": 0,
+        "tolerance_pct": 0.05,
+        "violations": 0
+      },
+      "notes": [
+        "1377786 行通过一致性检查"
+      ],
+      "findings": []
+    },
+    {
+      "id": "limit_flags",
+      "title": "涨跌停判定与当日涨跌幅合理性",
+      "status": "warn",
+      "severity": "WARN",
+      "skipped": null,
+      "metrics": {
+        "candidate_rows": 61793,
+        "flag_mismatch_rows": 0,
+        "beyond_band_rows": 307,
+        "beyond_band_nonst_rows": 0,
+        "beyond_band_st_rows": 307,
+        "resume_after_suspension_rows": 8,
+        "suspicious_rows": 0
+      },
+      "notes": [],
+      "findings": [
+        {
+          "check_id": "limit_flags",
+          "kind": "pct_beyond_st_band",
+          "severity": "WARN",
+          "entity": "st",
+          "fingerprint": "limit_flags|pct_beyond_st_band|st",
+          "message": "307 行 ST 股票涨跌幅越过 5% 上限（可能是退市整理期 10% 限价，需人工确认）",
+          "impact": {
+            "rows": 307,
+            "codes": 43,
+            "days": 92
+          },
+          "samples": [
+            {
+              "code": "000010.SZ",
+              "trade_date": "2026-07-17",
+              "open": 1.8,
+              "high": 1.83,
+              "low": 1.67,
+              "close": 1.68,
+              "pre_close": 1.81,
+              "pct_chg": -7.1823,
+              "is_st": 1,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-07-16",
+              "seq": 1401,
+              "band": 5.0,
+              "tol_pct": 1.108,
+              "gap_days": 1
+            },
+            {
+              "code": "000010.SZ",
+              "trade_date": "2026-07-20",
+              "open": 1.67,
+              "high": 1.74,
+              "low": 1.51,
+              "close": 1.55,
+              "pre_close": 1.68,
+              "pct_chg": -7.7381,
+              "is_st": 1,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-07-17",
+              "seq": 1402,
+              "band": 5.0,
+              "tol_pct": 1.155,
+              "gap_days": 3
+            },
+            {
+              "code": "000010.SZ",
+              "trade_date": "2026-07-21",
+              "open": 1.55,
+              "high": 1.57,
+              "low": 1.4,
+              "close": 1.45,
+              "pre_close": 1.55,
+              "pct_chg": -6.4516,
+              "is_st": 1,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-07-20",
+              "seq": 1403,
+              "band": 5.0,
+              "tol_pct": 1.21,
+              "gap_days": 1
+            },
+            {
+              "code": "000010.SZ",
+              "trade_date": "2026-07-23",
+              "open": 1.42,
+              "high": 1.56,
+              "low": 1.41,
+              "close": 1.53,
+              "pre_close": 1.43,
+              "pct_chg": 6.993,
+              "is_st": 1,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-07-22",
+              "seq": 1405,
+              "band": 5.0,
+              "tol_pct": 1.269,
+              "gap_days": 1
+            },
+            {
+              "code": "000010.SZ",
+              "trade_date": "2026-08-26",
+              "open": 1.54,
+              "high": 1.68,
+              "low": 1.53,
+              "close": 1.64,
+              "pre_close": 1.53,
+              "pct_chg": 7.1895,
+              "is_st": 1,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-08-25",
+              "seq": 1429,
+              "band": 5.0,
+              "tol_pct": 1.219,
+              "gap_days": 1
+            }
+          ],
+          "note": "退市整理期按 10% 限价，is_st 标记仍为 1，不能直接判为脏数据"
+        },
+        {
+          "check_id": "limit_flags",
+          "kind": "resume_after_suspension",
+          "severity": "INFO",
+          "entity": "stock_daily",
+          "fingerprint": "limit_flags|resume_after_suspension|stock_daily",
+          "message": "8 行涨幅越过板别上限，但距上一交易日超过 10 天（长期停牌后复牌，复牌首日不受涨跌幅限制，属真实行情）",
+          "impact": {
+            "rows": 8,
+            "codes": 8,
+            "days": 7
+          },
+          "samples": [
+            {
+              "code": "000004.SZ",
+              "trade_date": "2026-06-23",
+              "open": 0.27,
+              "high": 0.44,
+              "low": 0.26,
+              "close": 0.31,
+              "pre_close": 2.76,
+              "pct_chg": -88.7681,
+              "is_st": 0,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2026-04-27",
+              "seq": 1345,
+              "band": 10.0,
+              "tol_pct": 1.0,
+              "gap_days": 57
+            },
+            {
+              "code": "000584.SZ",
+              "trade_date": "2025-06-20",
+              "open": 0.25,
+              "high": 0.28,
+              "low": 0.21,
+              "close": 0.22,
+              "pre_close": 1.46,
+              "pct_chg": -84.9315,
+              "is_st": 0,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2025-04-25",
+              "seq": 1094,
+              "band": 10.0,
+              "tol_pct": 1.253,
+              "gap_days": 56
+            },
+            {
+              "code": "000622.SZ",
+              "trade_date": "2025-06-25",
+              "open": 0.2,
+              "high": 0.21,
+              "low": 0.17,
+              "close": 0.19,
+              "pre_close": 1.78,
+              "pct_chg": -89.3258,
+              "is_st": 0,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2025-04-30",
+              "seq": 1108,
+              "band": 10.0,
+              "tol_pct": 1.118,
+              "gap_days": 56
+            },
+            {
+              "code": "000996.SZ",
+              "trade_date": "2024-06-06",
+              "open": 0.33,
+              "high": 0.43,
+              "low": 0.32,
+              "close": 0.37,
+              "pre_close": 1.49,
+              "pct_chg": -75.1678,
+              "is_st": 0,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2024-04-29",
+              "seq": 846,
+              "band": 10.0,
+              "tol_pct": 1.238,
+              "gap_days": 38
+            },
+            {
+              "code": "002087.SZ",
+              "trade_date": "2024-06-06",
+              "open": 0.17,
+              "high": 0.22,
+              "low": 0.15,
+              "close": 0.18,
+              "pre_close": 0.46,
+              "pct_chg": -60.8696,
+              "is_st": 0,
+              "is_limit_up": 0,
+              "is_limit_down": 0,
+              "prev_date": "2024-04-29",
+              "seq": 865,
+              "band": 10.0,
+              "tol_pct": 2.891,
+              "gap_days": 38
+            }
+          ],
+          "note": null
+        }
+      ]
+    },
+    {
+      "id": "ohlc_relation",
+      "title": "OHLC 关系与价格正值",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "rows_checked": 1377786,
+        "relation_violations": 0,
+        "nonpositive_prices": 0
+      },
+      "notes": [
+        "1377786 行通过 OHLC 关系检查"
+      ],
+      "findings": []
+    },
+    {
+      "id": "price_volume",
+      "title": "amount/volume 与价格量级合理性（G1）",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "rows_checked": 1377782,
+        "rows_skipped_no_adj": 4,
+        "vwap_outside_range": 0,
+        "magnitude_error": 0
+      },
+      "notes": [
+        "4 行因 adj_factor 缺失无法还原不复权价，跳过量级检查",
+        "1377782 行均价落在当日价格区间内"
+      ],
+      "findings": []
+    },
+    {
+      "id": "four_equal",
+      "title": "四值全等（区分停牌与一字板）",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "four_equal_with_volume_at_limit": 5091,
+        "four_equal_suspended": 0,
+        "four_equal_suspicious": 0
+      },
+      "notes": [
+        "四值全等 5091 行，全部为停牌（0）或一字板（5091）"
+      ],
+      "findings": []
+    },
+    {
+      "id": "adj_factor",
+      "title": "adj_factor 单调性与连续性",
+      "status": "warn",
+      "severity": "WARN",
+      "skipped": null,
+      "metrics": {
+        "rows_missing_or_nonpositive": 4,
+        "rows_decreasing": 0,
+        "rows_jump": 2,
+        "codes_with_factor_change": 3983,
+        "duplicate_factor_per_day": 0
+      },
+      "notes": [],
+      "findings": [
+        {
+          "check_id": "adj_factor",
+          "kind": "adj_missing",
+          "severity": "WARN",
+          "entity": "stock_daily",
+          "fingerprint": "adj_factor|adj_missing|stock_daily",
+          "message": "4 行 adj_factor 缺失或非正，无法还原不复权价",
+          "impact": {
+            "rows": 4,
+            "codes": 3,
+            "days": 4
+          },
+          "samples": [
+            {
+              "code": "001376.SZ",
+              "trade_date": "2023-11-03",
+              "close": 38.9,
+              "adj_factor": null
+            },
+            {
+              "code": "001376.SZ",
+              "trade_date": "2023-11-06",
+              "close": 34.99,
+              "adj_factor": null
+            },
+            {
+              "code": "001326.SZ",
+              "trade_date": "2023-11-09",
+              "close": 64.65,
+              "adj_factor": null
+            },
+            {
+              "code": "001239.SZ",
+              "trade_date": "2023-12-12",
+              "close": 23.72,
+              "adj_factor": null
+            }
+          ],
+          "note": null
+        },
+        {
+          "check_id": "adj_factor",
+          "kind": "adj_jump",
+          "severity": "WARN",
+          "entity": "stock_daily",
+          "fingerprint": "adj_factor|adj_jump|stock_daily",
+          "message": "2 处 adj_factor 单日跳变超过 2 倍或低于 1/2，需人工确认是否对应除权",
+          "impact": {
+            "rows": 2,
+            "codes": 2
+          },
+          "samples": [
+            {
+              "code": "000564.SZ",
+              "trade_date": "2021-12-31",
+              "close": 1.71,
+              "adj_factor": 1.0,
+              "prev_factor": 0.420561,
+              "prev_date": "2021-12-29"
+            },
+            {
+              "code": "002594.SZ",
+              "trade_date": "2025-07-29",
+              "close": 111.00306636,
+              "adj_factor": 0.996258,
+              "prev_factor": 0.328174,
+              "prev_date": "2025-07-28"
+            }
+          ],
+          "note": "无外部除权表可对照，只提示不判错；同比例的价格跳变属于合法除权"
+        }
+      ]
+    },
+    {
+      "id": "trade_calendar",
+      "title": "交易日历完整性",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "reference_days": 837,
+        "stock_daily_days": 1496,
+        "missing_days": 0,
+        "weekend_days": 0,
+        "reference_tables": [
+          "limit_up_pool",
+          "fund_flow",
+          "sector_daily"
+        ]
+      },
+      "notes": [
+        "参照 837 个交易日，stock_daily 覆盖 1496 个，无缺失、无周末数据"
+      ],
+      "findings": []
+    },
+    {
+      "id": "as_of",
+      "title": "as_of 覆盖率与时点正确性",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "stock_daily": {
+          "rows": 1377786,
+          "as_of_coverage": 1.0,
+          "missing": 0,
+          "before_trade_date": 0,
+          "before_close": 0,
+          "stale_over_30d": 0
+        },
+        "sector_daily": {
+          "rows": 98634,
+          "as_of_coverage": 1.0,
+          "missing": 0,
+          "before_trade_date": 0,
+          "before_close": 0,
+          "stale_over_30d": 0
+        },
+        "fund_flow": {
+          "rows": 3727190,
+          "as_of_coverage": 1.0,
+          "missing": 0,
+          "before_trade_date": 0,
+          "before_close": 0,
+          "stale_over_30d": 0
+        },
+        "lhb_seat": {
+          "rows": 16868,
+          "as_of_coverage": 1.0,
+          "missing": 0,
+          "before_trade_date": 0,
+          "before_close": 0,
+          "stale_over_30d": 0
+        },
+        "limit_up_pool": {
+          "rows": 94524,
+          "as_of_coverage": 1.0,
+          "missing": 0,
+          "before_trade_date": 0,
+          "before_close": 0,
+          "stale_over_30d": 0
+        }
+      },
+      "notes": [
+        "所有表 as_of 覆盖率 100%，无时点倒挂"
+      ],
+      "findings": []
+    },
+    {
+      "id": "is_st",
+      "title": "is_st 逐日标记完整性",
+      "status": "ok",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "rows": 1377786,
+        "rows_filled": 1377786,
+        "fill_rate": 1.0,
+        "codes_all_null": 0,
+        "codes_partial": 0,
+        "dates_partial": 0,
+        "bad_domain_rows": 0,
+        "latest_vs_meta_mismatch": 0
+      },
+      "notes": [
+        "is_st 覆盖 1377786/1377786 行，无全 NULL 股票、无取值域错误"
+      ],
+      "findings": []
+    },
+    {
+      "id": "delisted_coverage",
+      "title": "退市股票缺失（幸存者偏差）",
+      "status": "info",
+      "severity": "INFO",
+      "skipped": null,
+      "metrics": {
+        "delisted_source": null,
+        "delisted_list_available": false,
+        "delisted_uncovered": null
+      },
+      "notes": [
+        "未找到含 outDate 的退市清单（库内无 stock_basic，也未指定 --delisted-db）"
+      ],
+      "findings": [
+        {
+          "check_id": "delisted_coverage",
+          "kind": "delisted_list_unavailable",
+          "severity": "INFO",
+          "entity": "stock_daily",
+          "fingerprint": "delisted_coverage|delisted_list_unavailable|stock_daily",
+          "message": "退市股票清单当前不可得：待回填完成后可查（需股票池口径修复，非数据源障碍）",
+          "impact": {
+            "delisted_uncovered": null
+          },
+          "samples": [],
+          "note": "Baostock query_stock_basic 可返回已退市股票（outDate 非空）：sh.600001 退市 2009-12-29、sz.000003 退市 2002-06-14。退市前存在 tradestatus=0 / volume=0 的停牌行。当前缺口属股票池口径问题，非数据源障碍。"
+        }
+      ]
+    }
+  ],
+  "diff": {
+    "baseline": "2026-12-05 22:06:22",
+    "added": [],
+    "resolved": [],
+    "persisting": [
+      {
+        "check_id": "delisted_coverage",
+        "kind": "delisted_list_unavailable",
+        "severity": "INFO",
+        "entity": "stock_daily",
+        "fingerprint": "delisted_coverage|delisted_list_unavailable|stock_daily",
+        "message": "退市股票清单当前不可得：待回填完成后可查（需股票池口径修复，非数据源障碍）",
+        "impact": {
+          "delisted_uncovered": null
+        },
+        "samples": [],
+        "note": "Baostock query_stock_basic 可返回已退市股票（outDate 非空）：sh.600001 退市 2009-12-29、sz.000003 退市 2002-06-14。退市前存在 tradestatus=0 / volume=0 的停牌行。当前缺口属股票池口径问题，非数据源障碍。"
+      },
+      {
+        "check_id": "limit_flags",
+        "kind": "pct_beyond_st_band",
+        "severity": "WARN",
+        "entity": "st",
+        "fingerprint": "limit_flags|pct_beyond_st_band|st",
+        "message": "307 行 ST 股票涨跌幅越过 5% 上限（可能是退市整理期 10% 限价，需人工确认）",
+        "impact": {
+          "rows": 307,
+          "codes": 43,
+          "days": 92
+        },
+        "samples": [
+          {
+            "code": "000010.SZ",
+            "trade_date": "2026-07-17",
+            "open": 1.8,
+            "high": 1.83,
+            "low": 1.67,
+            "close": 1.68,
+            "pre_close": 1.81,
+            "pct_chg": -7.1823,
+            "is_st": 1,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-07-16",
+            "seq": 1401,
+            "band": 5.0,
+            "tol_pct": 1.108,
+            "gap_days": 1
+          },
+          {
+            "code": "000010.SZ",
+            "trade_date": "2026-07-20",
+            "open": 1.67,
+            "high": 1.74,
+            "low": 1.51,
+            "close": 1.55,
+            "pre_close": 1.68,
+            "pct_chg": -7.7381,
+            "is_st": 1,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-07-17",
+            "seq": 1402,
+            "band": 5.0,
+            "tol_pct": 1.155,
+            "gap_days": 3
+          },
+          {
+            "code": "000010.SZ",
+            "trade_date": "2026-07-21",
+            "open": 1.55,
+            "high": 1.57,
+            "low": 1.4,
+            "close": 1.45,
+            "pre_close": 1.55,
+            "pct_chg": -6.4516,
+            "is_st": 1,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-07-20",
+            "seq": 1403,
+            "band": 5.0,
+            "tol_pct": 1.21,
+            "gap_days": 1
+          },
+          {
+            "code": "000010.SZ",
+            "trade_date": "2026-07-23",
+            "open": 1.42,
+            "high": 1.56,
+            "low": 1.41,
+            "close": 1.53,
+            "pre_close": 1.43,
+            "pct_chg": 6.993,
+            "is_st": 1,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-07-22",
+            "seq": 1405,
+            "band": 5.0,
+            "tol_pct": 1.269,
+            "gap_days": 1
+          },
+          {
+            "code": "000010.SZ",
+            "trade_date": "2026-08-26",
+            "open": 1.54,
+            "high": 1.68,
+            "low": 1.53,
+            "close": 1.64,
+            "pre_close": 1.53,
+            "pct_chg": 7.1895,
+            "is_st": 1,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-08-25",
+            "seq": 1429,
+            "band": 5.0,
+            "tol_pct": 1.219,
+            "gap_days": 1
+          }
+        ],
+        "note": "退市整理期按 10% 限价，is_st 标记仍为 1，不能直接判为脏数据"
+      },
+      {
+        "check_id": "limit_flags",
+        "kind": "resume_after_suspension",
+        "severity": "INFO",
+        "entity": "stock_daily",
+        "fingerprint": "limit_flags|resume_after_suspension|stock_daily",
+        "message": "8 行涨幅越过板别上限，但距上一交易日超过 10 天（长期停牌后复牌，复牌首日不受涨跌幅限制，属真实行情）",
+        "impact": {
+          "rows": 8,
+          "codes": 8,
+          "days": 7
+        },
+        "samples": [
+          {
+            "code": "000004.SZ",
+            "trade_date": "2026-06-23",
+            "open": 0.27,
+            "high": 0.44,
+            "low": 0.26,
+            "close": 0.31,
+            "pre_close": 2.76,
+            "pct_chg": -88.7681,
+            "is_st": 0,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2026-04-27",
+            "seq": 1345,
+            "band": 10.0,
+            "tol_pct": 1.0,
+            "gap_days": 57
+          },
+          {
+            "code": "000584.SZ",
+            "trade_date": "2025-06-20",
+            "open": 0.25,
+            "high": 0.28,
+            "low": 0.21,
+            "close": 0.22,
+            "pre_close": 1.46,
+            "pct_chg": -84.9315,
+            "is_st": 0,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2025-04-25",
+            "seq": 1094,
+            "band": 10.0,
+            "tol_pct": 1.253,
+            "gap_days": 56
+          },
+          {
+            "code": "000622.SZ",
+            "trade_date": "2025-06-25",
+            "open": 0.2,
+            "high": 0.21,
+            "low": 0.17,
+            "close": 0.19,
+            "pre_close": 1.78,
+            "pct_chg": -89.3258,
+            "is_st": 0,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2025-04-30",
+            "seq": 1108,
+            "band": 10.0,
+            "tol_pct": 1.118,
+            "gap_days": 56
+          },
+          {
+            "code": "000996.SZ",
+            "trade_date": "2024-06-06",
+            "open": 0.33,
+            "high": 0.43,
+            "low": 0.32,
+            "close": 0.37,
+            "pre_close": 1.49,
+            "pct_chg": -75.1678,
+            "is_st": 0,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2024-04-29",
+            "seq": 846,
+            "band": 10.0,
+            "tol_pct": 1.238,
+            "gap_days": 38
+          },
+          {
+            "code": "002087.SZ",
+            "trade_date": "2024-06-06",
+            "open": 0.17,
+            "high": 0.22,
+            "low": 0.15,
+            "close": 0.18,
+            "pre_close": 0.46,
+            "pct_chg": -60.8696,
+            "is_st": 0,
+            "is_limit_up": 0,
+            "is_limit_down": 0,
+            "prev_date": "2024-04-29",
+            "seq": 865,
+            "band": 10.0,
+            "tol_pct": 2.891,
+            "gap_days": 38
+          }
+        ],
+        "note": null
+      },
+      {
+        "check_id": "adj_factor",
+        "kind": "adj_jump",
+        "severity": "WARN",
+        "entity": "stock_daily",
+        "fingerprint": "adj_factor|adj_jump|stock_daily",
+        "message": "2 处 adj_factor 单日跳变超过 2 倍或低于 1/2，需人工确认是否对应除权",
+        "impact": {
+          "rows": 2,
+          "codes": 2
+        },
+        "samples": [
+          {
+            "code": "000564.SZ",
+            "trade_date": "2021-12-31",
+            "close": 1.71,
+            "adj_factor": 1.0,
+            "prev_factor": 0.420561,
+            "prev_date": "2021-12-29"
+          },
+          {
+            "code": "002594.SZ",
+            "trade_date": "2025-07-29",
+            "close": 111.00306636,
+            "adj_factor": 0.996258,
+            "prev_factor": 0.328174,
+            "prev_date": "2025-07-28"
+          }
+        ],
+        "note": "无外部除权表可对照，只提示不判错；同比例的价格跳变属于合法除权"
+      },
+      {
+        "check_id": "adj_factor",
+        "kind": "adj_missing",
+        "severity": "WARN",
+        "entity": "stock_daily",
+        "fingerprint": "adj_factor|adj_missing|stock_daily",
+        "message": "4 行 adj_factor 缺失或非正，无法还原不复权价",
+        "impact": {
+          "rows": 4,
+          "codes": 3,
+          "days": 4
+        },
+        "samples": [
+          {
+            "code": "001376.SZ",
+            "trade_date": "2023-11-03",
+            "close": 38.9,
+            "adj_factor": null
+          },
+          {
+            "code": "001376.SZ",
+            "trade_date": "2023-11-06",
+            "close": 34.99,
+            "adj_factor": null
+          },
+          {
+            "code": "001326.SZ",
+            "trade_date": "2023-11-09",
+            "close": 64.65,
+            "adj_factor": null
+          },
+          {
+            "code": "001239.SZ",
+            "trade_date": "2023-12-12",
+            "close": 23.72,
+            "adj_factor": null
+          }
+        ],
+        "note": null
+      }
+    ],
+    "counts": {
+      "added": 0,
+      "resolved": 0,
+      "persisting": 5
+    }
+  }
+}
