@@ -96,7 +96,7 @@ def verify_account(ledger: Ledger, account_id: str, as_of_date: str,
         delta = qty if o["side"] == "buy" else -qty
         replay[code] = replay.get(code, 0) + delta
         if o["side"] == "sell" and replay[code] < 0:
-            oversold.append(f"{code}@{o['trade_date']}({o['order_id']})")
+            oversold.append(f"{code}@{o['fill_date']}({o['order_id']})")
     replay = {c: q for c, q in replay.items() if q != 0}
 
     mismatch = []

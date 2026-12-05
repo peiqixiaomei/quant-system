@@ -69,7 +69,7 @@ class SettleResult:
     def _fill_dict(f: Fill) -> dict:
         return {
             "code": f.code, "side": f.side, "qty": f.qty,
-            "price": round(f.price, 4), "trade_date": f.trade_date,
+            "price": round(f.price, 4), "fill_date": f.trade_date,
             "notional": round(f.notional, 2),
             "fees": {k: round(v, 2) for k, v in f.fees.items()},
             "fee_total": round(f.fee_total, 2),
@@ -136,7 +136,7 @@ class Broker:
         pf = self._load_portfolio(account_id, cash, exec_date)
         pairs = [
             (row, Order(code=row["code"], side=row["side"], qty=int(row["qty"]),
-                        signal_date=str(row["trade_date"])[:10],
+                        signal_date=str(row["order_date"])[:10],
                         is_st=bool((is_st or {}).get(row["code"], False))))
             for row in pending
         ]

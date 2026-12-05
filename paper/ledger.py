@@ -3,12 +3,14 @@
 契约表（`contracts/db-schema.sql`）：
 
 - `paper_account(account_id, name, cash, created_at)`
-- `paper_order(order_id, account_id, code, side, qty, price, status, trade_date, created_at)`
+- `paper_order(order_id, account_id, code, side, qty, price, status,
+  order_date, fill_date, created_at)`
 - `paper_position(account_id, code, qty, avg_cost)`
 
 契约没有「成交价/成交量/成交日/费用/拒单原因」等列，因此本模块的口径是：
 
-- `paper_order.trade_date`：`pending` 时是**委托日**；成交后改写为**成交日**。
+- `paper_order.order_date`：**决策日**（下单日），永不改写。
+- `paper_order.fill_date`：**成交日**；`pending`/`rejected` 时为 NULL。
 - `paper_order.price`：`pending` 时是**委托价**；成交后改写为**成交价**。
 - `paper_order.qty`：成交后改写为**实际成交量**（撮合可能因现金/成交量约束缩量）。
 - 费用不落库：按 `engine.matcher.FeeModel` 从成交额**确定性重算**（同一份费用规则，
@@ -100,7 +102,7 @@ class Ledger:
         order_id = _new_id("ord")
         self.conn.execute(
             "INSERT INTO paper_order(order_id, account_id, code, side, qty, price,"
-            " status, trade_date, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            " status, order_date, fill_date, created_at) VALUES(?,?,?,?,?,?,?,?,NULL,?)",
             (order_id, account_id, code, side, int(qty), float(price), "pending",
              str(trade_date)[:10], _now()),
         )
@@ -110,7 +112,7 @@ class Ledger:
     def order(self, order_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT order_id, account_id, code, side, qty, price, status,"
-            " trade_date, created_at FROM paper_order WHERE order_id=?",
+            " order_date, fill_date, created_at FROM paper_order WHERE order_id=?",
             (order_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -119,8 +121,8 @@ class Ledger:
         """委托日严格早于 exec_date 的待成交委托（T+1）。"""
         rows = self.conn.execute(
             "SELECT order_id, account_id, code, side, qty, price, status,"
-            " trade_date, created_at FROM paper_order"
-            " WHERE account_id=? AND status='pending' AND trade_date < ?"
+            " order_date, fill_date, created_at FROM paper_order"
+            " WHERE account_id=? AND status='pending' AND order_date < ?"
             " ORDER BY created_at, rowid",
             (account_id, str(exec_date)[:10]),
         ).fetchall()
@@ -128,7 +130,7 @@ class Ledger:
 
     def orders(self, account_id: str, status: str | None = None) -> list[dict]:
         sql = ("SELECT order_id, account_id, code, side, qty, price, status,"
-               " trade_date, created_at FROM paper_order WHERE account_id=?")
+               " order_date, fill_date, created_at FROM paper_order WHERE account_id=?")
         args: list = [account_id]
         if status:
             sql += " AND status=?"
@@ -208,7 +210,7 @@ class Ledger:
 
         # 成交价存全精度：滑点后的价（如 10.48524）四舍五入到分会让现金重放对不上。
         self.conn.execute(
-            "UPDATE paper_order SET status='filled', qty=?, price=?, trade_date=?"
+            "UPDATE paper_order SET status='filled', qty=?, price=?, fill_date=?"
             " WHERE order_id=?",
             (fill_qty, float(fill_price), fill_date, order_id),
         )
@@ -216,7 +218,8 @@ class Ledger:
         return {
             "order_id": order_id, "account_id": account_id, "code": code,
             "side": side, "qty": fill_qty, "price": round(float(fill_price), 4),
-            "trade_date": fill_date, "notional": notional, "fees": fee,
+            "order_date": order["order_date"], "fill_date": fill_date,
+            "notional": notional, "fees": fee,
             "cash": self.cash(account_id),
         }
 
@@ -262,7 +265,7 @@ class Ledger:
         row = self.conn.execute(
             "SELECT COALESCE(SUM(qty), 0) AS q FROM paper_order"
             " WHERE account_id=? AND code=? AND side='buy' AND status='filled'"
-            " AND trade_date=?",
+            " AND fill_date=?",
             (account_id, code, str(date)[:10]),
         ).fetchone()
         return int(row["q"] or 0)
@@ -278,77 +281,54 @@ class Ledger:
         return max(0, held - bought)
 
     # ------------------------------------------------------------ P·L
-    def pnl(self, account_id: str, as_of_date: str, closes: dict[str, float]) -> dict:
-        """按 as_of_date 收盘价计算 P·L。
+    def _initial_cash(self, account_id: str) -> float:
+        """由成交现金流反推账户本金（契约无 initial_cash 列）。
 
-        - 持仓市值 = Σ 数量 × 当日收盘（前复权）。
-        - 浮动盈亏 = Σ (收盘 - 成本) × 数量，成本为 `paper_position.avg_cost`（含买入费用）。
-        - 已实现盈亏按**先进先出**，从已成交委托重放；费用按 FeeModel 重算。
-        - 总资产 = 现金 + 持仓市值。
-        缺收盘价的持仓退回收盘=成本（不臆造行情），并在 `missing_closes` 中列出。
+        `本金 = 当前现金 + Σ买入(成交额+费用) − Σ卖出(成交额−费用)`，
+        费用按 FeeModel 确定性重算。与 as_of 无关：本金是账户的入金总额。
         """
         acc = self.account(account_id)
         if acc is None:
             raise LedgerError(f"账户不存在: {account_id}")
-        as_of = str(as_of_date)[:10]
-        cash = float(acc["cash"])
-        rows = self.positions(account_id)
-        missing: list[str] = []
-        market_value = 0.0
-        unrealized = 0.0
-        detail = []
-        for p in rows:
-            code = p["code"]
-            qty = int(p["qty"])
-            cost = float(p["avg_cost"])
-            close = closes.get(code)
-            if close is None:
-                missing.append(code)
-                close = cost
-            close = float(close)
-            mv = _round2(qty * close)
-            up = _round2((close - cost) * qty)
-            market_value = _round2(market_value + mv)
-            unrealized = _round2(unrealized + up)
-            detail.append({
-                "code": code, "qty": qty, "avg_cost": round(cost, 4),
-                "close": round(close, 4), "market_value": mv,
-                "unrealized_pnl": up,
-            })
-        realized = self.fifo_realized(account_id, as_of)
-        total_assets = _round2(cash + market_value)
-        return {
-            "account_id": account_id, "as_of": as_of,
-            "cash": _round2(cash),
-            "market_value": market_value,
-            "total_assets": total_assets,
-            "realized_pnl": realized,
-            "unrealized_pnl": unrealized,
-            "total_pnl": _round2(realized + unrealized),
-            "positions": detail,
-            "missing_closes": missing,
-        }
+        initial = float(acc["cash"])
+        for r in self._filled_rows(account_id):
+            qty, price = int(r["qty"]), float(r["price"])
+            notional = _round2(qty * price)
+            fee = self._fee_amount(r["side"], qty, price, None)
+            initial += notional + fee if r["side"] == "buy" else -(notional - fee)
+        return _round2(initial)
 
-    def fifo_realized(self, account_id: str, as_of_date: str | None = None) -> float:
-        """先进先出已实现盈亏（含费用）。按成交日 + 插入顺序重放。"""
-        sql = ("SELECT order_id, code, side, qty, price, trade_date FROM paper_order"
+    def _filled_rows(self, account_id: str, as_of_date: str | None = None):
+        """已成交委托，按成交日 + 插入顺序；给定 as_of 时只取 fill_date<=as_of。"""
+        sql = ("SELECT order_id, code, side, qty, price, fill_date FROM paper_order"
                " WHERE account_id=? AND status='filled'")
         args: list = [account_id]
         if as_of_date:
-            sql += " AND trade_date<=?"
+            sql += " AND fill_date<=?"
             args.append(str(as_of_date)[:10])
-        sql += " ORDER BY trade_date, rowid"
-        rows = self.conn.execute(sql, tuple(args)).fetchall()
+        sql += " ORDER BY fill_date, created_at, rowid"
+        return self.conn.execute(sql, tuple(args)).fetchall()
+
+    def _replay(self, account_id: str, as_of_date: str) -> dict:
+        """按估值日重放 filled 成交，得到该日现金、FIFO 剩余批次与已实现盈亏。
+
+        只重放 `fill_date <= as_of` 的成交，因此估值日之后的成交不会提前进入
+        现金/持仓。成本口径统一为 FIFO（含买入费用），已实现与浮动同源。
+        """
+        initial_cash = self._initial_cash(account_id)
+        cash = initial_cash
         lots: dict[str, list[list[float]]] = {}
         realized = 0.0
-        for r in rows:
-            code, side, qty, price = r["code"], r["side"], int(r["qty"]), float(r["price"])
+        for r in self._filled_rows(account_id, as_of_date):
+            code, side = r["code"], r["side"]
+            qty, price = int(r["qty"]), float(r["price"])
             notional = _round2(qty * price)
             fee = self._fee_amount(side, qty, price, None)
             if side == "buy":
-                unit = (notional + fee) / qty
-                lots.setdefault(code, []).append([qty, unit])
+                cash = _round2(cash - (notional + fee))
+                lots.setdefault(code, []).append([qty, (notional + fee) / qty])
                 continue
+            cash = _round2(cash + (notional - fee))
             remaining = qty
             cost = 0.0
             queue = lots.get(code, [])
@@ -360,12 +340,83 @@ class Ledger:
                 remaining -= take
                 if lot[0] <= 0:
                     queue.pop(0)
-            if remaining > 0:
-                # 历史成交不自洽（卖超）；按剩余按成本 0 计，交由 verify 报错
-                cost += 0.0
-            proceeds = qty * price - fee
-            realized += proceeds - cost
-        return _round2(realized)
+            # 历史成交不自洽（卖超）时剩余按成本 0 计，交由 verify 报错。
+            realized += (notional - fee) - cost
+        return {"cash": cash, "lots": lots, "realized": realized,
+                "initial_cash": initial_cash}
+
+    def pnl(self, account_id: str, as_of_date: str, closes: dict[str, float]) -> dict:
+        """按 as_of_date 收盘价重放计算 P·L（FIFO 统一口径）。
+
+        - 只重放 `fill_date <= as_of` 的 filled 成交，得到估值日现金与 FIFO 持仓；
+          估值日之后的成交不会提前进入结果。
+        - 持仓成本用 FIFO 剩余批次（含买入费用）；`avg_cost` 是剩余批次加权单位
+          成本，`cost_basis` 是剩余批次总成本。
+        - 已实现盈亏用同一批成交的 FIFO 结果，浮动盈亏用同一套剩余成本，故
+          `realized_pnl + unrealized_pnl == total_assets - initial_cash` 由构造保证。
+        - 持仓市值 = Σ 数量 × 收盘（前复权）；缺收盘价的持仓按成本估值并在
+          `missing_closes` 列出（不臆造行情）。
+        - `as_of` 晚于等于最新成交日时，现金与持仓与账本当前状态一致。
+        """
+        if self.account(account_id) is None:
+            raise LedgerError(f"账户不存在: {account_id}")
+        as_of = str(as_of_date)[:10]
+        state = self._replay(account_id, as_of)
+        missing: list[str] = []
+        market_value = 0.0
+        unrealized = 0.0
+        detail = []
+        for code in sorted(state["lots"]):
+            queue = [lot for lot in state["lots"][code] if lot[0] > 0]
+            qty = int(sum(lot[0] for lot in queue))
+            if qty <= 0:
+                continue
+            cost_total = sum(lot[0] * lot[1] for lot in queue)
+            avg_cost = cost_total / qty
+            close = closes.get(code)
+            if close is None:
+                missing.append(code)
+                close = avg_cost
+            close = float(close)
+            mv = _round2(qty * close)
+            up = (qty * close) - cost_total
+            market_value = _round2(market_value + mv)
+            unrealized += up
+            detail.append({
+                "code": code, "qty": qty,
+                "avg_cost": round(avg_cost, 4),
+                "cost_basis": _round2(cost_total),
+                "close": round(close, 4), "market_value": mv,
+                "unrealized_pnl": _round2(up),
+            })
+        unrealized = _round2(unrealized)
+        realized = _round2(state["realized"])
+        cash = _round2(state["cash"])
+        initial_cash = state["initial_cash"]
+        total_assets = _round2(cash + market_value)
+        return {
+            "account_id": account_id, "as_of": as_of,
+            "cash": cash,
+            "market_value": market_value,
+            "total_assets": total_assets,
+            "realized_pnl": realized,
+            "unrealized_pnl": unrealized,
+            "total_pnl": _round2(realized + unrealized),
+            "total_return": (
+                round(total_assets / initial_cash - 1.0, 6)
+                if initial_cash > 0 else 0.0
+            ),
+            "initial_cash": initial_cash,
+            "positions": detail,
+            "missing_closes": missing,
+        }
+
+    def fifo_realized(self, account_id: str, as_of_date: str | None = None) -> float:
+        """先进先出已实现盈亏（含费用）。按成交日 + 插入顺序重放。"""
+        if self.account(account_id) is None:
+            raise LedgerError(f"账户不存在: {account_id}")
+        as_of = str(as_of_date)[:10] if as_of_date else "9999-12-31"
+        return _round2(self._replay(account_id, as_of)["realized"])
 
     # ------------------------------------------------------------ 内部
     def _fee_amount(self, side: str, qty: int, price: float,

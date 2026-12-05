@@ -1,7 +1,22 @@
 # contracts 变更记录
 
-契约目录（`openapi.yaml` / `db-schema.sql` / `data-dictionary.md` / `events.md` /
-`signal-spec.md`）的版本变更汇总。逐版明细另见 `data-dictionary.md`「版本变更」。
+契约目录（openapi.yaml / db-schema.sql / data-dictionary.md / events.md /
+signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md「版本变更」。
+
+## v0.8（2026-12-06，并入 B5 后端接口补齐）
+
+- 本版把 v0.5 的全部内容并入 master 现状（v0.6/v0.7 已合入）：`/paper/accounts/{id}/pnl`、
+  `/market/latest-trade-date`、`/market/daily` 分页、`PaperPnl` / `PaperPnlPosition`、
+  `LatestTradeDate`、`Health.seed_rows`、`PaperOrder` 的 `order_date`/`fill_date`
+  语义、`paper_order` DDL 与旧库迁移规则。
+- v0.6 的 `/reports`、`/reports/{date}` 与 `Report` / `ReportBundle` / `ReportList`
+  schema 保持不动；v0.7 的 `/risk/config`、`/risk/status` 与 `Risk*` schema 保持不动。
+- `/pnl` 返工语义：按估值日重放（只计 `fill_date <= date` 的成交），已实现与浮动
+  统一 FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`
+  由构造保证，不再用残差反推；`positions[].cost_basis` 为 FIFO 剩余总成本。
+- 版本号说明：0.7.0 已由 #24 组合风控实际发布到 master，同一版本号不能再装第二批
+  paths；按「不重排历史、只往前递增」接续为 **0.8.0**（接续 0.7）。v0.5 的 paths
+  在 rebase 时并入，随 v0.8 发布。
 
 ## v0.7（2026-12-06，组合风控接入）
 
@@ -9,8 +24,8 @@
   三段 paths，以及 `RiskConfigResponse` / `RiskConfigPatch` / `RiskRule` /
   `RiskDecision` / `RiskAccountStatus` / `RiskStatus` 六个 schema。
   v0.4–v0.6 已有的 paths 与 schema 一律未改动（不重排、不改写），避免与其他分支 rebase 冲突。
-- 版本号说明：接续 v0.6。`v0.5` 已由 B5 的后端接口补齐占用（尚未合入 master），
-  本版在其上接续为 v0.7。
+- 版本号说明：接续 v0.6。`v0.5` 已由 B5 的后端接口补齐占用，其内容最终以 v0.8
+  合入 master；本版在其上接续为 v0.7。
 - 新增路由：
   - `GET /risk/config`：返回开关（`enabled`）、模式（`shadow`/`enforce`）、四条规则阈值、
     配置来源 `source` 与 `source_exists`。
@@ -41,10 +56,57 @@
   研究报告的 t 值只引用 `alerts/replay.py` 的按日聚类 `t_cluster`，不引用 iid t。
 - 无 DDL 改动（`report` 表由 `alerts/reports_schema.sql` 自维护，不进 `db-schema.sql`），向后兼容。
 
-## v0.5（由 B5 的后端接口补齐占用，未在本分支）
+## v0.5（2026-12-06，B5 后端接口补齐）
 
-- `/paper/accounts/{id}/pnl`、`/market/latest-trade-date`、`/market/daily` 分页、
-  `paper_order` 拆 `order_date`/`fill_date`。本分支不涉及，仅登记版本占用事实。
+### 新增路由
+- `GET /paper/accounts/{id}/pnl`：按 `paper_ledger` 的真实成交与持仓重算市值、
+  浮动盈亏、已实现盈亏、总收益率。账户不存在 404；空仓账户返回 0 值。
+  缺收盘价的持仓按成本估值，并在 `missing_closes` 列出。
+  **按估值日重放**：以成交现金流反推的 `initial_cash` 为起点，只重放
+  `fill_date <= date` 的 filled 成交，估值日之后的成交不进入现金/持仓/已实现。
+  已实现与浮动统一 **FIFO** 成本口径（含费用），`realized_pnl + unrealized_pnl
+  == total_assets - initial_cash` 由构造保证，不再用残差反推。
+  `date` 缺省取最新交易日；估值日晚于等于最新成交日时，`cash`/`total_assets`
+  与账本当前状态一致。
+- `GET /market/latest-trade-date`：返回 `stock_daily` 最大 `trade_date`；
+  `is_closed` 依据该日最晚 `as_of` 是否 >= 15:00 判定。库空返回
+  `has_data=false` / `trade_date=null`，不返回 500。
+
+### 新增字段
+- `Health.seed_rows`：`stock_daily` 中 `source='seed'` 的兜底行数；v0.4
+  实现已返回但契约漏声明，本次补齐。`Health.source` 取值域收窄为 `db|seed`。
+- `DailyResponse.total`：过滤条件下总行数，不受分页影响。
+- `DailyResponse.limit` / `DailyResponse.offset`：本次生效的分页参数。
+- `PaperPnl`：`market_value` / `unrealized_pnl` / `realized_pnl` / `total_pnl` /
+  `total_return` / `initial_cash` / `positions` / `missing_closes` 等。
+- `PaperPnlPosition.cost_basis`：FIFO 剩余批次总成本（含费用）；
+  `unrealized_pnl = qty * close - cost_basis`。`avg_cost` 同步改为 FIFO 剩余批次
+  加权单位成本（不再是 `paper_position` 的移动加权平均）。
+- `LatestTradeDate`：`trade_date` / `has_data` / `is_closed` / `as_of` / `source`。
+
+### 分页参数
+- `GET /market/daily` 支持 `limit`（1..10000）与 `offset`（>=0）。
+- 向后兼容：不传 `limit` 时不分页，返回区间内全部行，响应 `limit=null`、
+  `offset=0`；只传 `offset` 时 `limit` 缺省 10000。`total` 始终返回。
+- 排序固定为 `trade_date ASC, code ASC`，分页跨页稳定。
+
+### 字段语义变更
+- `PaperPnl` / `PaperPnlPosition`：`/pnl` 按估值日重放，FIFO 口径统一。
+  `realized_pnl` 改为估值日前成交的 FIFO 已实现，`unrealized_pnl` 用 FIFO 剩余
+  成本计算；`positions[].avg_cost` 由移动加权平均改为 FIFO 剩余批次单位成本，
+  并新增 `cost_basis` 供前端自证 `unrealized_pnl`。
+- `PaperOrder` 移除 `trade_date`，改为 `order_date`（决策日，永不改写）+
+  `fill_date`（成交日，pending/rejected 为 null）。旧库由
+  `paper.migrations.migrate_order_dates` 迁移：filled 行 `fill_date=原 trade_date`，
+  `order_date` 取 `created_at` 日期且不得晚于 `fill_date`，否则 null；pending 行
+  `order_date=原 trade_date`、`fill_date=null`。
+- `contracts/db-schema.sql` 的 `paper_order` DDL 同步为 `order_date DATE` +
+  `fill_date DATE`，与迁移结果一致。
+- `contracts/data-dictionary.md` G13 记为 v0.5 已修复日期部分。
+
+### 版本号
+- v0.5 为分支内草稿（曾把 `info.version` 从 0.4.0 提到 0.5.0），实际随
+  v0.8.0 发布；不单独占用已发布的 0.5.0。
 
 ## v0.4（2026-12-05）
 

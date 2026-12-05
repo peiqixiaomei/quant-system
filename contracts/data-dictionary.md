@@ -1,4 +1,4 @@
-# 数据字典 v0.4（B1 维护，全仓消费）
+# 数据字典 v0.8（B1 维护，全仓消费）
 
 > 约定：日期统一 `trade_date`（YYYY-MM-DD）；金额单位「元」；量单位「股/手」注明；缺失显示「—」不补 0；每表必须有 `as_of`（数据可得时点）用于防未来函数。
 
@@ -86,9 +86,21 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G11 | ~~`stock_meta.is_st` 只有当前快照，无历史 ST 起止日期~~ **v0.3 已修复** | `stock_daily.is_st` 逐日标记（Baostock `isST`），信号优先读它；`stock_meta.is_st` 降级为「最新状态」辅助字段 | 回测不再有 ST 前视偏差 |
 | G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
 
-| G13 | `paper_order` 只有一列 `price`/`qty`/`trade_date`，成交后原地改写，委托价与委托日丢失 | 现状按「pending 存委托值、filled 存成交值」使用；费用不落库，按 `FeeModel` 从成交额重算 | 无法回答「这单滑了多少」「委托日到成交日隔几天」；要保留需新增 `fill_price/fill_qty/fill_date/fee` 列（DDL 变更，待 owner 定） |
+| G13 | ~~`paper_order` 只有一列 `trade_date`，成交后原地改写，委托日丢失~~ **v0.8 已修复日期部分** | `order_date` 保存决策日、`fill_date` 保存成交日；旧库由 `paper.migrations.migrate_order_dates` 迁移。`price`/`qty` 仍按 pending=委托值、filled=成交值使用 | 日期可回答「委托日到成交日隔几天」；委托价/成交量与费用仍未单独保留（需 `fill_price/fill_qty/fee`，另案） |
 
 ## 版本变更
+
+### v0.8（2026-12-06）
+- 并入 v0.5 的 `paper_order` 日期拆分：`order_date DATE`（决策日，永不改写）+
+  `fill_date DATE`（成交日；pending/rejected 为 NULL），移除 `trade_date` 一列两义。
+- 旧库迁移规则（`paper.migrations.migrate_order_dates`，`paper.store.connect()`
+  自动执行且幂等）：filled 行 `fill_date` = 原 `trade_date`，`order_date` 取
+  `created_at` 的日期且不得晚于 `fill_date`，否则 NULL；pending/rejected 行
+  `order_date` = 原 `trade_date`，`fill_date` = NULL。推不出真实信号日时置 NULL，
+  不臆造。
+- `price` / `qty` 仍沿用 pending=委托值、filled=成交值；费用不落库，按
+  `engine.matcher.FeeModel` 从成交额重算。
+- 修复 G13 的日期缺口；委托价/成交量/费用的独立留存仍待另案。
 
 ### v0.4（2026-12-05）
 - `openapi.yaml` 从占位补成可校验 schema：`Health` / `DailyRow` / `Breadth` / `Signal` /

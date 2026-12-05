@@ -1,21 +1,32 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     量化系统对外 API 契约（B5 维护）。研究信号一律标注不可执行。
 
     v0.4 把 v0.3 的占位响应补成可校验的 schema：响应结构与 `backend/app/` 的实际
     返回逐字段对齐（来源见各 schema 的 description）。凡后端未返回的字段，本契约不声明。
 
-    v0.5 由 B5 的后端接口补齐占用（/paper/accounts/{id}/pnl、/market/latest-trade-date、
-    /market/daily 分页、paper_order 拆 order_date/fill_date），本版（v0.6）接续。
     v0.6 只追加 `/reports` 与 `/reports/{date}` 两段 paths 与对应 schema，
     v0.4 已有的 paths 与 schema 未改动（避免与平台后端分支 rebase 冲突）。
     报告内容由 `alerts/report_runner.py` 收盘后生成落库，接口只读取、不重算。
     v0.7 只追加 `/risk/config`（GET/PUT）、`/risk/status` 三段 paths 与 `Risk*` schema：
     风控默认关闭（`enabled=false`，影子模式），开关来源是 JSON 配置文件
     （`QUANT_RISK_CONFIG` 或默认 `data/risk_config.json`），`PUT /risk/config` 写同一文件。
+
+    v0.8 把 v0.5 的 paths/schema 并入 v0.7 现状：0.7.0 已由 #24 组合风控发布，v0.5 的
+    paths 在 rebase 时并入，版本号接续最新为 0.8.0；v0.6 的 `/reports`、v0.7 的 `/risk`
+    与各自 schema 保持不变。
+
+    v0.7 新增 `/paper/accounts/{id}/pnl`、`/market/latest-trade-date`，`/market/daily`
+    支持 limit/offset 分页并返回 total，`paper_order` 拆 `order_date`/`fill_date`；
+    逐路由补齐 v0.4 漏声明的实现字段。`/pnl` 按估值日重放（只计
+    `fill_date <= date` 的成交），已实现与浮动统一 FIFO 成本口径，
+    `realized_pnl + unrealized_pnl == total_assets - initial_cash`。
+    本版把 v0.5 的 paths/schema 并入 v0.6 现状，v0.6 的 `/reports` 与 schema 保持不变；
+    响应结构与 `backend/app/` 的实际返回逐字段对齐（来源见各 schema 的 description）。
+    凡后端未返回的字段，本契约不声明。版本号接续最新为 0.8.0。
 servers:
   - url: http://127.0.0.1:8000
 
@@ -37,6 +48,16 @@ paths:
         - { name: code, in: query, required: true, schema: { type: string }, description: 股票代码，如 600000.SH }
         - { name: start, in: query, schema: { type: string, format: date } }
         - { name: end, in: query, schema: { type: string, format: date } }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 10000 }
+          description: 最多返回行数；不传表示不分页（返回区间内全部行），向后兼容
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: 跳过前 N 行（按 trade_date 升序，同日内按 code）；仅传 offset 时 limit 缺省为 10000
       responses:
         '200':
           description: 日线列表
@@ -44,6 +65,20 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DailyResponse' }
         '404': { description: 该代码无数据 }
+
+  /market/latest-trade-date:
+    get:
+      summary: 库内最新交易日（供前端默认日期）
+      description: |
+        返回 stock_daily 的最大 trade_date。`has_data=false` 表示库空，
+        此时 trade_date 为 null，不是 500。`is_closed` 按该日行内 as_of 的
+        最晚时点判定：as_of 时刻 >= 15:00 视为已收盘；无 as_of 时为 false。
+      responses:
+        '200':
+          description: 最新交易日
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LatestTradeDate' }
 
   /market/breadth:
     get:
@@ -216,18 +251,45 @@ paths:
               schema: { $ref: '#/components/schemas/RiskStatus' }
         '404': { description: 未知账户 }
 
+  /paper/accounts/{id}/pnl:
+    get:
+      summary: 模拟盘盈亏（按真实成交/持仓与收盘价重算）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: date
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: |
+            估值日；缺省取行情库最新交易日。只重放 `fill_date <= date` 的已成交委托，
+            估值日之后的成交不进入现金/持仓/已实现。持仓收盘价取不晚于该日的最近收盘价；
+            缺价持仓按 FIFO 成本估值并在 `missing_closes` 列出。
+      responses:
+        '200':
+          description: 盈亏明细
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaperPnl' }
+        '404': { description: 未知账户 }
+        '422': { description: date 格式非法 }
+        '503': { description: 行情库无可用数据，无法估值 }
+
 components:
   schemas:
     Health:
       type: object
       description: backend/app/db.py `health()`
-      required: [status, db, backend, stock_daily_rows, source, source_db, tables]
+      required:
+        [status, db, backend, stock_daily_rows, source, seed_rows, source_db, tables]
       properties:
         status: { type: string, enum: [ok] }
         db: { type: string, description: 后端实际读取的库路径 }
         backend: { type: string, enum: [duckdb, sqlite] }
         stock_daily_rows: { type: integer }
-        source: { type: string }
+        source: { type: string, enum: [db, seed] }
+        seed_rows:
+          type: integer
+          description: stock_daily 中 source='seed' 的兜底行数；与 source 语义不同
         source_db: { type: string }
         tables:
           type: object
@@ -255,14 +317,41 @@ components:
 
     DailyResponse:
       type: object
-      required: [code, count, source, rows]
+      required: [code, count, total, limit, offset, source, rows]
+      description: |
+        `count` 是本次返回行数；`total` 是过滤条件下总行数。
+        不传 limit 时不分页（返回全部行），响应里 limit=null、offset=0；
+        只传 offset 时 limit 缺省为 10000。limit 最大 10000。
       properties:
         code: { type: string }
-        count: { type: integer }
+        count: { type: integer, description: 本次返回行数（分页后） }
+        total: { type: integer, description: 过滤条件下总行数（不受 limit/offset 影响） }
+        limit: { type: integer, nullable: true, description: 生效的 limit；不分页时为 null }
+        offset: { type: integer, description: 生效的 offset；默认 0 }
         source: { type: string }
         rows:
           type: array
           items: { $ref: '#/components/schemas/DailyRow' }
+
+    LatestTradeDate:
+      type: object
+      description: backend/app/db.py `latest_trade_date()`
+      required: [trade_date, has_data, is_closed, as_of, source]
+      properties:
+        trade_date:
+          type: string
+          format: date
+          nullable: true
+          description: stock_daily 最大 trade_date；库空时为 null
+        has_data: { type: boolean, description: false 表示库空，前端走空态 }
+        is_closed:
+          type: boolean
+          description: 该日最晚 as_of 的时刻是否 >= 15:00；无 as_of 时为 false
+        as_of:
+          type: string
+          nullable: true
+          description: 该日最晚数据可得时点（ISO 时间字符串）；库空或缺失时为 null
+        source: { type: string, enum: [db, seed] }
 
     Breadth:
       type: object
@@ -437,11 +526,13 @@ components:
       type: object
       description: |
         paper/ledger.py 的委托行。语义随状态变化：
-        `pending` 时 price 是委托价、trade_date 是委托日；
-        `filled` 时 price 是成交价、trade_date 是成交日、qty 是实际成交量。
+        `order_date` 是决策日（下单日），永不改写；`fill_date` 是成交日。
+        `pending` 时 price 是委托价、fill_date 为 null；
+        `filled` 时 price 是成交价、fill_date 非空、qty 是实际成交量。
         `trades` 是 `orders` 中 status=filled 的子集，不是另一张表。
       required:
-        [order_id, account_id, code, side, qty, price, status, trade_date, created_at]
+        [order_id, account_id, code, side, qty, price, status,
+         order_date, fill_date, created_at]
       properties:
         order_id: { type: string }
         account_id: { type: string }
@@ -450,7 +541,16 @@ components:
         qty: { type: integer }
         price: { type: number, description: 全精度成交价，不四舍五入到分 }
         status: { type: string, description: pending / filled / rejected }
-        trade_date: { type: string, format: date }
+        order_date:
+          type: string
+          format: date
+          nullable: true
+          description: 决策日；迁移旧库时 created_at 推不出则 null
+        fill_date:
+          type: string
+          format: date
+          nullable: true
+          description: 成交日；pending/rejected 为 null
         created_at: { type: string }
 
     PaperPosition:
@@ -646,3 +746,62 @@ components:
           type: array
           items: { $ref: '#/components/schemas/RiskRule' }
         account: { $ref: '#/components/schemas/RiskAccountStatus' }
+
+    PaperPnlPosition:
+      type: object
+      description: |
+        paper/ledger.py `pnl()` 的 positions 明细。成本口径统一为 **FIFO**：
+        `avg_cost` 是估值日剩余批次的加权单位成本（含买入费用），`cost_basis`
+        是这些剩余批次的总成本。`unrealized_pnl == qty * close - cost_basis`。
+      required: [code, qty, avg_cost, cost_basis, close, market_value, unrealized_pnl]
+      properties:
+        code: { type: string }
+        qty: { type: integer }
+        avg_cost:
+          type: number
+          description: FIFO 剩余批次加权单位成本（含买入费用），非移动加权平均
+        cost_basis:
+          type: number
+          description: FIFO 剩余批次总成本（含买入费用）；unrealized_pnl = qty*close - cost_basis
+        close: { type: number, description: 估值收盘价；缺行情时退回成本 }
+        market_value: { type: number }
+        unrealized_pnl: { type: number }
+
+    PaperPnl:
+      type: object
+      description: |
+        paper/ledger.py `pnl()` 的真实重算结果，按估值日重放：
+        以成交现金流反推的 `initial_cash` 为起点，只重放 `fill_date <= as_of` 的
+        filled 成交，得到该日现金、FIFO 剩余批次与已实现盈亏。已实现与浮动统一
+        FIFO 口径（含费用），故
+        `realized_pnl + unrealized_pnl == total_assets - initial_cash` 由构造保证，
+        不是残差反推。`as_of` 不早于最新成交日时，`cash`/`total_assets` 与账本
+        当前状态一致。`total_return = total_assets / initial_cash - 1`。
+      required:
+        [account_id, as_of, cash, market_value, total_assets, realized_pnl,
+         unrealized_pnl, total_pnl, total_return, initial_cash, positions,
+         missing_closes]
+      properties:
+        account_id: { type: string }
+        as_of: { type: string, format: date }
+        cash: { type: number }
+        market_value: { type: number }
+        total_assets: { type: number }
+        realized_pnl:
+          type: number
+          description: 估值日前已成交的 FIFO 已实现盈亏（含费用），非残差反推
+        unrealized_pnl: { type: number, description: 浮动盈亏 }
+        total_pnl: { type: number, description: 已实现 + 浮动 }
+        total_return:
+          type: number
+          description: 总收益率 = total_assets / initial_cash - 1（含费用与未实现盈亏）
+        initial_cash:
+          type: number
+          description: 由当前现金与全部成交现金流反推的本金（契约无 initial_cash 列）
+        positions:
+          type: array
+          items: { $ref: '#/components/schemas/PaperPnlPosition' }
+        missing_closes:
+          type: array
+          items: { type: string }
+          description: 缺收盘价的持仓代码；这些持仓按成本估值

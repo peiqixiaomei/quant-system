@@ -52,6 +52,35 @@ def account_orders(account_id: str, db_path: str | Path | None = None) -> dict:
         conn.close()
 
 
+def account_codes(account_id: str, db_path: str | Path | None = None) -> list[str]:
+    """账户持仓代码；未知账户抛 UnknownAccount。"""
+    conn = connect(db_path)
+    try:
+        ledger = Ledger(conn)
+        if ledger.account(account_id) is None:
+            raise UnknownAccount(account_id)
+        return [p["code"] for p in ledger.positions(account_id)]
+    finally:
+        conn.close()
+
+
+def account_pnl(account_id: str, as_of_date: str, closes: dict[str, float],
+                db_path: str | Path | None = None) -> dict:
+    """按 paper_ledger 的成交/持仓 + 收盘价重算 P·L（不估算）。
+
+    估值、FIFO 已实现/浮动、本金反推、总收益率全部在 `Ledger.pnl()` 内完成；
+    本层只做「路由 → 账本」适配与未知账户 404，不再用残差反推已实现盈亏。
+    """
+    conn = connect(db_path)
+    try:
+        ledger = Ledger(conn)
+        if ledger.account(account_id) is None:
+            raise UnknownAccount(account_id)
+        return ledger.pnl(account_id, as_of_date, closes)
+    finally:
+        conn.close()
+
+
 def create_backtest_run(signal_id: str, params: dict, data_version: str,
                         metrics: dict, db_path: str | Path | None = None) -> dict:
     """把已算好的 metrics 落 `backtest_run`，不真正跑回测。

@@ -1,8 +1,10 @@
 # backend（T4 竖切 + T10 信号接口 + T16 模拟盘/回测记录 · B5）
 
-接口：`GET /health`、`GET /market/daily`、`GET /market/breadth`、
-`GET /signals`、`POST /signals/{id}/run`、`GET /paper/accounts/{id}/orders`、
-`POST /backtest/runs`、`GET /backtest/runs/{runId}`、`GET /alerts`。
+接口：`GET /health`、`GET /market/daily`（limit/offset 分页）、
+`GET /market/latest-trade-date`、`GET /market/breadth`、`GET /signals`、
+`POST /signals/{id}/run`、`GET /paper/accounts/{id}/orders`、
+`GET /paper/accounts/{id}/pnl`、`POST /backtest/runs`、
+`GET /backtest/runs/{runId}`、`GET /alerts`。
 契约：`contracts/openapi.yaml`；表结构：`contracts/db-schema.sql`。
 
 ## 结构
@@ -57,6 +59,10 @@ SQLite 库（`signals.view` 只接受 sqlite3），DuckDB 目标库不参与信�
 不入 git）。账本逻辑全部在 `paper/`，后端只做薄适配（`backend/app/business.py`）。
 
 - `GET /paper/accounts/{id}/orders`：`{account, orders, trades, positions}`；未知账户 404。
+  委托行用 `order_date`（决策日）与 `fill_date`（成交日）区分两类日期。
+- `GET /paper/accounts/{id}/pnl`：按真实成交/持仓与 `stock_daily.close` 重算
+  `market_value` / `unrealized_pnl` / `realized_pnl` / `total_return` 等；
+  缺收盘价的持仓按成本估值并列在 `missing_closes`，不臆造行情。
 - `POST /backtest/runs`：请求体 `{signal_id, params, data_version, metrics}`，把**已算好的**
   metrics 落 `backtest_run`，返回 `{run_id, ...}`。`metrics` 结构同 `engine.report` 的
   run.json。
@@ -86,6 +92,12 @@ curl "http://127.0.0.1:8000/health"
 curl "http://127.0.0.1:8000/market/daily?code=600000.SH"
 curl "http://127.0.0.1:8000/market/daily?code=600000.SH&start=2026-12-01&end=2026-12-31"
 
+# 分页：total 是过滤后总数，count 是本页行数；不传 limit 时不分页
+curl "http://127.0.0.1:8000/market/daily?code=600000.SH&limit=100&offset=0"
+
+# 库内最新交易日：库空返回 has_data=false，不是 500
+curl "http://127.0.0.1:8000/market/latest-trade-date"
+
 # 涨跌分布：11 档 + 真实涨跌家数（up/down/flat/null），sum_matches_sample 由实算得出
 curl "http://127.0.0.1:8000/market/breadth?date=2026-12-04"
 
@@ -104,6 +116,10 @@ curl -X POST "http://127.0.0.1:8000/signals/longtou_shouyin/run" \
 
 # 模拟盘账户委托/成交/持仓（未知账户 404）
 curl "http://127.0.0.1:8000/paper/accounts/acc_xxx/orders"
+
+# 模拟盘盈亏：缺省用最新交易日，可传 date 指定估值日
+curl "http://127.0.0.1:8000/paper/accounts/acc_xxx/pnl"
+curl "http://127.0.0.1:8000/paper/accounts/acc_xxx/pnl?date=2026-12-04"
 
 # 回测记录：登记已算好的 metrics，再按 runId 查
 curl -X POST "http://127.0.0.1:8000/backtest/runs" \

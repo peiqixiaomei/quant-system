@@ -450,20 +450,83 @@ def _select_cols() -> str:
 
 
 def daily(code: str, start: str | None, end: str | None) -> list[dict]:
-    sql = f"SELECT {_select_cols()} FROM stock_daily WHERE code=?"
-    args: list = [code]
+    """返回日线行；调用方需要 total 时用 daily_page()。"""
+    rows, _ = daily_page(code, start, end)
+    return rows
+
+
+def _where_daily(code: str, start: str | None, end: str | None) -> tuple[str, list]:
+    where = ""
+    args: list = []
+    if code:
+        where = " WHERE code=?"
+        args.append(code)
     if start:
-        sql += " AND trade_date>=?"
+        where += (" WHERE" if not where else " AND") + " trade_date>=?"
         args.append(start)
     if end:
-        sql += " AND trade_date<=?"
+        where += (" WHERE" if not where else " AND") + " trade_date<=?"
         args.append(end)
-    sql += " ORDER BY trade_date"
-    out = _rows(sql, tuple(args))
+    return where, args
+
+
+def _iso_rows(out: list[dict]) -> list[dict]:
     for r in out:
         for k, v in r.items():
-            if hasattr(v, "isoformat"):
+            if k in ("trade_date", "as_of") and hasattr(v, "isoformat"):
                 r[k] = v.isoformat()
+    return out
+
+
+def daily_page(code: str, start: str | None, end: str | None,
+               limit: int | None = None, offset: int = 0) -> tuple[list[dict], int]:
+    """按 code/日期区间取日线；limit=None 表示不分页。返回 (rows, total)。"""
+    where, args = _where_daily(code, start, end)
+    total = int(
+        get_conn().execute(f"SELECT COUNT(*) FROM stock_daily{where}", tuple(args)).fetchone()[0]
+    )
+    sql = f"SELECT {_select_cols()} FROM stock_daily{where} ORDER BY trade_date, code"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        args = [*args, int(limit), int(offset)]
+    elif offset:
+        sql += " LIMIT -1 OFFSET ?"
+        args = [*args, int(offset)]
+    return _iso_rows(_rows(sql, tuple(args))), total
+
+
+def latest_trade_date() -> dict:
+    """stock_daily 最大 trade_date + 该日最晚 as_of 判定是否收盘。
+
+    库空时返回 has_data=false / trade_date=null，不抛 500。
+    """
+    row = _rows("SELECT MAX(trade_date) AS d FROM stock_daily")[0]
+    raw = row["d"]
+    if raw is None:
+        return {"trade_date": None, "has_data": False, "is_closed": False,
+                "as_of": None, "source": SOURCE}
+    d = raw.isoformat() if hasattr(raw, "isoformat") else str(raw)[:10]
+    as_of = _rows("SELECT MAX(CAST(as_of AS VARCHAR)) AS a FROM stock_daily"
+                  " WHERE trade_date=?", (d,))[0]["a"]
+    as_of_s = str(as_of).replace("T", " ") if as_of is not None else None
+    closed = bool(as_of_s and str(as_of_s)[11:19] >= "15:00:00")
+    return {"trade_date": d, "has_data": True, "is_closed": closed,
+            "as_of": as_of_s, "source": SOURCE}
+
+
+def latest_closes(codes: list[str], date: str) -> dict[str, float]:
+    """每只 code 取不晚于 date 的最近收盘价（前复权），缺行情不补。"""
+    out: dict[str, float] = {}
+    col = "CAST(close AS DOUBLE)" if BACKEND == "duckdb" else "close"
+    for code in codes:
+        row = _rows(
+            f"SELECT {col} AS close FROM stock_daily"
+            " WHERE code=? AND trade_date<=? AND close IS NOT NULL"
+            " ORDER BY trade_date DESC LIMIT 1",
+            (code, date),
+        )
+        if row and row[0]["close"] is not None:
+            out[code] = float(row[0]["close"])
     return out
 
 
