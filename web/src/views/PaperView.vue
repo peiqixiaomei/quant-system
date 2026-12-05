@@ -35,8 +35,13 @@ const orders = computed<PaperOrder[]>(() => detail.data.value?.orders ?? [])
 const trades = computed<PaperOrder[]>(() => detail.data.value?.trades ?? [])
 const positions = computed<PaperPosition[]>(() => detail.data.value?.positions ?? [])
 
+/**
+ * trade_date 语义随状态变化：paper/ledger.py 的 fill_order 会用成交日覆盖
+ * trade_date，所以 pending 行是决策日、filled 行是成交日。列名统一叫「日期」，
+ * 由表头说明与状态列共同消歧，不把两种语义塞进一个「决策日」里。
+ */
 const orderColumns: Column<PaperOrder>[] = [
-  { key: 'trade_date', label: '决策日', mono: true, width: '110px' },
+  { key: 'trade_date', label: '日期', mono: true, width: '110px' },
   { key: 'code', label: '代码', mono: true, width: '110px' },
   {
     key: 'side',
@@ -48,6 +53,11 @@ const orderColumns: Column<PaperOrder>[] = [
   { key: 'price', label: '价格', align: 'right', format: (v) => fmtMoney(v as number) },
   { key: 'status', label: '状态', width: '90px' },
 ]
+
+/** 成交表全是 filled 行，trade_date 即成交日，直接按事实命名。 */
+const tradeColumns: Column<PaperOrder>[] = orderColumns.map((c) =>
+  c.key === 'trade_date' ? { ...c, label: '成交日' } : c,
+)
 
 const positionColumns: Column<PaperPosition>[] = [
   { key: 'code', label: '代码', mono: true },
@@ -133,7 +143,7 @@ const showEmptyPrompt = computed(() => !submitted.value)
 
         <Panel title="成交" :subtitle="`${trades.length} 笔（status=filled）`">
           <DataTable
-            :columns="orderColumns"
+            :columns="tradeColumns"
             :rows="trades"
             row-key="order_id"
             :max-height="320"
@@ -147,6 +157,9 @@ const showEmptyPrompt = computed(() => !submitted.value)
         <template #actions>
           <Badge variant="neutral" label="账本事实字段" />
         </template>
+        <p class="col-note muted">
+          「日期」列随状态变化：<b>pending</b> 为决策日，<b>filled</b> 为成交日（撮合日）。
+        </p>
         <DataTable
           :columns="orderColumns"
           :rows="orders"
@@ -172,6 +185,8 @@ const showEmptyPrompt = computed(() => !submitted.value)
 .page-head .toolbar { margin-left: auto; }
 .acc-input { width: 240px; }
 .mb { margin-bottom: var(--sp-16); }
+.col-note { font-size: var(--fs-11); margin: 0 0 var(--sp-8); }
+.col-note b { color: var(--color-text-dim); font-weight: 600; }
 
 .acc-head {
   display: flex;

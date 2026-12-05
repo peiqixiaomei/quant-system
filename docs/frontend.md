@@ -15,7 +15,7 @@
 
 - `--color-up`（深 `#e05b5b` / 浅 `#c93636`）= 上涨，红色
 - `--color-down`（深 `#3fa86a` / 浅 `#1f7a4d`）= 下跌，绿色
-- `--color-flat`（深 `#8b93a5` / 浅 `#6b7280`）= 平盘，灰色
+- `--color-flat`（深 `#8b93a5` / 浅 `#6b7280`）= 平盘/±1% 内档，灰色
 - 错误/危险独立为 `--color-danger`（深 `#ff4d6d` / 浅 `#c81e3a`），与涨跌色解耦。
   旧 `.state.error` 借用 `--up` 的写法已移除。
 - 浅色主题的涨红/跌绿重新取值，不复用深色值（深色 `#e05b5b` 在白底仅 3.1:1，不达标）。
@@ -82,7 +82,7 @@ overlay 200 / modal 300 / toast 400`；面板内边距 12–16px，表格行高 
 
 | 路由 | 页面 | 数据来源 |
 | --- | --- | --- |
-| `/` | 指挥台：KPI（样本/涨/跌/平/涨停/跌停，直接由 11 档 buckets 求和）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/health`、`/market/breadth`、`/signals` |
+| `/` | 指挥台：KPI（样本/涨/跌/±1% 内/涨幅≥10%/跌幅≤-10%，直接由 11 档 buckets 求和）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/health`、`/market/breadth`、`/signals` |
 | `/market` | 行情：代码查询（纯数字补 `.SH/.SZ/.BJ`）、K 线 + 成交量、区间 60/120/250、指标条、日线明细 | `/market/daily` |
 | `/signals` | 信号清单（id/name/status/version/params/disclaimer）+ 单信号试跑（按 params spec 动态表单 → POST run → status/count/命中/meta.reason） | `/signals`、`/signals/{id}/run` |
 | `/paper` | 模拟盘：账户现金、持仓、委托流水、成交；盈亏位写「接口未提供」 | `/paper/accounts/{id}/orders` |

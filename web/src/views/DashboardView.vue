@@ -44,12 +44,17 @@ function sumOf(names: readonly string[]): number {
   return names.reduce((acc, n) => acc + (buckets.value[n] ?? 0), 0)
 }
 
-/** KPI 直接读 11 档 buckets 的合计，不做分档计算。 */
+/**
+ * KPI 直接读 11 档 buckets 的合计，不做分档计算。
+ * 注意档位语义：'-1~1' 是 -1% ≤ 涨跌幅 < 1%，不是「平盘(=0)」；
+ * '>=10' / '<=-10' 是「涨幅 ≥10% / 跌幅 ≤-10% 家数」，不等于涨跌停家数
+ * （如 +10.5% 的非涨停也落在 >=10 档）。标签按档位事实命名。
+ */
 const upCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 1)))
 const downCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === -1)))
-const flatCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 0)))
-const limitUp = computed(() => buckets.value['>=10'] ?? 0)
-const limitDown = computed(() => buckets.value['<=-10'] ?? 0)
+const withinOnePct = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 0)))
+const gain10Plus = computed(() => buckets.value['>=10'] ?? 0)
+const loss10Minus = computed(() => buckets.value['<=-10'] ?? 0)
 const sample = computed(() => breadth.data.value?.sample ?? 0)
 
 const barPoints = computed<BarPoint[]>(() =>
@@ -107,9 +112,9 @@ const breadthEmpty = computed(
         <Stat label="样本数" :value="fmtInt(sample)" />
         <Stat label="上涨家数" :value="fmtInt(upCount)" color="up" />
         <Stat label="下跌家数" :value="fmtInt(downCount)" color="down" />
-        <Stat label="平盘" :value="fmtInt(flatCount)" color="flat" />
-        <Stat label="涨停数" :value="fmtInt(limitUp)" color="up" hint="≥10%" />
-        <Stat label="跌停数" :value="fmtInt(limitDown)" color="down" hint="≤-10%" />
+        <Stat label="±1% 内" :value="fmtInt(withinOnePct)" color="flat" hint="-1~1 档" />
+        <Stat label="涨幅≥10%" :value="fmtInt(gain10Plus)" color="up" hint="含非涨停" />
+        <Stat label="跌幅≤-10%" :value="fmtInt(loss10Minus)" color="down" hint="含非跌停" />
       </div>
     </Panel>
 

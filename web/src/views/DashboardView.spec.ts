@@ -89,7 +89,7 @@ describe('DashboardView', () => {
     expect(text).toContain('一阳穿四线')
   })
 
-  it('KPI 由 11 档 buckets 直接求和：涨/跌/平/涨跌停', async () => {
+  it('KPI 由 11 档 buckets 直接求和：涨/跌/±1% 内/涨幅≥10%/跌幅≤-10%', async () => {
     routeFetch()
     const w = mount(DashboardView)
     await settle()
@@ -98,12 +98,25 @@ describe('DashboardView', () => {
     expect(text).toContain('45')
     // 下跌 = 1+2+3+4+5 = 15
     expect(text).toContain('15')
-    // 平盘 = -1~1 = 6
+    // ±1% 内 = -1~1 档 = 6（该档是 -1% ≤ 涨跌幅 < 1%，不是平盘 =0）
     expect(text).toContain('6')
-    // 涨停 = >=10 = 11，跌停 = <=-10 = 1
+    // 涨幅≥10% = >=10 = 11，跌幅≤-10% = <=-10 = 1
     expect(text).toContain('11')
     // 样本
     expect(text).toContain('66')
+  })
+
+  it('KPI 标签按档位事实命名，不写「平盘」「涨停数」「跌停数」', async () => {
+    routeFetch()
+    const w = mount(DashboardView)
+    await settle()
+    const labels = w.findAll('.stat-label').map((n) => n.text())
+    expect(labels.some((t) => t.includes('±1% 内'))).toBe(true)
+    expect(labels.some((t) => t.includes('涨幅≥10%'))).toBe(true)
+    expect(labels.some((t) => t.includes('跌幅≤-10%'))).toBe(true)
+    expect(labels.some((t) => t.startsWith('平盘'))).toBe(false)
+    expect(labels.some((t) => t.includes('涨停数'))).toBe(false)
+    expect(labels.some((t) => t.includes('跌停数'))).toBe(false)
   })
 
   it('数据健康显示 status/db/backend/行数/source', async () => {

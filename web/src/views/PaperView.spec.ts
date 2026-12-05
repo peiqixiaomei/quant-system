@@ -74,4 +74,62 @@ describe('PaperView', () => {
     expect(text).toContain('/paper/accounts/{id}/pnl')
     expect(text).not.toContain('估算浮动盈亏')
   })
+
+  it('日期列按事实命名：成交表为「成交日」，委托表为「日期」并说明 pending/filled 语义', async () => {
+    const payload = {
+      account: { account_id: 'acc_demo', name: '演示账户', cash: 1, created_at: '2026-12-01T10:00:00' },
+      orders: [
+        {
+          order_id: 'ord_pending',
+          account_id: 'acc_demo',
+          code: '600000.SH',
+          side: 'buy',
+          qty: 100,
+          price: 8.0,
+          status: 'pending',
+          trade_date: '2026-11-27',
+          created_at: '2026-11-27T15:00:00',
+        },
+        {
+          order_id: 'ord_filled',
+          account_id: 'acc_demo',
+          code: '600000.SH',
+          side: 'buy',
+          qty: 100,
+          price: 8.1,
+          status: 'filled',
+          trade_date: '2026-11-30',
+          created_at: '2026-11-27T15:00:00',
+        },
+      ],
+      trades: [
+        {
+          order_id: 'ord_filled',
+          account_id: 'acc_demo',
+          code: '600000.SH',
+          side: 'buy',
+          qty: 100,
+          price: 8.1,
+          status: 'filled',
+          trade_date: '2026-11-30',
+          created_at: '2026-11-27T15:00:00',
+        },
+      ],
+      positions: [],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })))
+    const w = mount(PaperView)
+    await w.find('.acc-input').setValue('acc_demo')
+    await w.find('form').trigger('submit')
+    await settle()
+
+    const headers = w.findAll('th').map((n) => n.text())
+    // 成交表列名是「成交日」，委托表是「日期」，不再出现「决策日」
+    expect(headers).toContain('成交日')
+    expect(headers).toContain('日期')
+    expect(headers).not.toContain('决策日')
+    expect(w.text()).toContain('pending')
+    expect(w.text()).toContain('决策日')
+    expect(w.text()).toContain('成交日（撮合日）')
+  })
 })
