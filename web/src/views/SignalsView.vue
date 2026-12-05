@@ -128,10 +128,13 @@ const hitColumns: Column<Record<string, unknown>>[] = [
 
 const metaEntries = computed(() => {
   const meta = runResult.value?.meta ?? {}
-  return Object.entries(meta).map(([k, v]) => ({
-    key: k,
-    value: typeof v === 'string' ? v : JSON.stringify(v, null, 0),
-  }))
+  return Object.entries(meta)
+    // reason / error 已单独醒目展示，这里不再重复
+    .filter(([k]) => k !== 'reason' && k !== 'error')
+    .map(([k, v]) => ({
+      key: k,
+      value: typeof v === 'string' ? v : JSON.stringify(v, null, 0),
+    }))
 })
 
 const noData = computed(() => {
@@ -163,7 +166,7 @@ const statusVariant = computed(() => {
       全部信号均为研究参考 · 不可执行 · 未回测。status 为 draft 时不具备执行资格，本页不构成任何投资建议。
     </div>
 
-    <LoadingState v-if="signals.status.value === 'loading'" />
+    <LoadingState v-if="signals.status.value === 'loading' || signals.status.value === 'idle'" />
     <ErrorState
       v-else-if="signals.status.value === 'error'"
       title="信号列表加载失败"

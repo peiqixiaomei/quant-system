@@ -134,7 +134,9 @@ const rangeTone = computed(() => tone(rangeChange.value))
       class="mb"
       @retry="daily.run()"
     />
-    <LoadingState v-else-if="daily.status.value === 'loading'" />
+    <LoadingState
+      v-else-if="daily.status.value === 'loading' || daily.status.value === 'idle'"
+    />
     <EmptyState
       v-else-if="empty"
       text="该代码无日线数据"

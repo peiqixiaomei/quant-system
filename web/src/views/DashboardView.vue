@@ -84,7 +84,11 @@ const breadthEmpty = computed(
 
     <!-- KPI 一行 -->
     <Panel dense class="kpi-panel">
-      <LoadingState v-if="breadth.status.value === 'loading'" compact text="涨跌分布加载中" />
+      <LoadingState
+        v-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
+        compact
+        text="涨跌分布加载中"
+      />
       <ErrorState
         v-else-if="breadth.status.value === 'error'"
         compact
@@ -112,7 +116,10 @@ const breadthEmpty = computed(
     <div class="grid cols-3 main-grid">
       <!-- 11 档分布 -->
       <Panel title="涨跌分布 · 11 档" subtitle="/market/breadth" class="span-2">
-        <LoadingState v-if="breadth.status.value === 'loading'" compact />
+        <LoadingState
+          v-if="breadth.status.value === 'loading' || breadth.status.value === 'idle'"
+          compact
+        />
         <ErrorState
           v-else-if="breadth.status.value === 'error'"
           compact
@@ -144,7 +151,10 @@ const breadthEmpty = computed(
 
       <!-- 数据健康 -->
       <Panel title="数据健康" subtitle="/health">
-        <LoadingState v-if="health.status.value === 'loading'" compact />
+        <LoadingState
+          v-if="health.status.value === 'loading' || health.status.value === 'idle'"
+          compact
+        />
         <ErrorState
           v-else-if="health.status.value === 'error'"
           compact
@@ -176,7 +186,10 @@ const breadthEmpty = computed(
       <template #actions>
         <span v-if="allDraft" class="muted">均为 draft</span>
       </template>
-      <LoadingState v-if="signals.status.value === 'loading'" compact />
+      <LoadingState
+        v-if="signals.status.value === 'loading' || signals.status.value === 'idle'"
+        compact
+      />
       <ErrorState
         v-else-if="signals.status.value === 'error'"
         compact
