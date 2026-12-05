@@ -120,6 +120,37 @@ def test_recompute_derived(db):
     assert rows["2026-12-04"]["pre_close"] == 10.5
 
 
+def test_recompute_reads_is_st_and_date_per_row(db):
+    """同一 code 内 is_st / trade_date 不同，band 必须逐行取，不能每股算一次。
+
+    深市主板 ST：07-03 前 5%，07-06 起 10%。三行分别封在不同限价：
+      A) 000001.SZ 07-02 close=10.00 is_st=1（提供 07-03 的 pre_close）
+      B) 000001.SZ 07-03 close=10.50 is_st=1 -> 5% 限价 10.50，应涨停
+      C) 000001.SZ 07-06 close=11.55 is_st=0 -> 10% 限价 11.55，应涨停
+      D) 000002.SZ 07-03 close=10.00 is_st=0（提供 pre_close）
+      E) 000002.SZ 07-06 close=11.00 is_st=1 -> 10% 限价 11.00，应涨停
+    旧实现「每股一次 band、且不读 is_st」会把 B 按 10%（11.00）判、漏掉 B。
+    """
+    db.executemany(
+        "INSERT INTO stock_daily(code,trade_date,open,high,low,close,volume,amount,is_st,as_of)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("000001.SZ", "2026-07-02", 10.00, 10.00, 10.00, 10.00, 100, 1000, 1, "2026-07-02 15:30:00"),
+            ("000001.SZ", "2026-07-03", 10.50, 10.50, 10.50, 10.50, 100, 1000, 1, "2026-07-03 15:30:00"),
+            ("000001.SZ", "2026-07-06", 11.55, 11.55, 11.55, 11.55, 100, 1000, 0, "2026-07-06 15:30:00"),
+            ("000002.SZ", "2026-07-03", 10.00, 10.00, 10.00, 10.00, 100, 1000, 0, "2026-07-03 15:30:00"),
+            ("000002.SZ", "2026-07-06", 11.00, 11.00, 11.00, 11.00, 100, 1000, 1, "2026-07-06 15:30:00"),
+        ])
+    db.commit()
+    I.recompute_derived(db, ["000001.SZ", "000002.SZ"])
+    flags = {(r["code"], r["trade_date"]): r["is_limit_up"] for r in db.execute(
+        "SELECT code,trade_date,is_limit_up FROM stock_daily"
+        " WHERE trade_date IN ('2026-07-03','2026-07-06')")}
+    assert flags[("000001.SZ", "2026-07-03")] == 1   # 5% 限价
+    assert flags[("000001.SZ", "2026-07-06")] == 1   # 非 ST 10% 限价
+    assert flags[("000002.SZ", "2026-07-06")] == 1   # ST 但 07-06 起 10% 限价
+
+
 def test_recompute_respects_limit_pool(db):
     db.execute(
         "INSERT INTO limit_up_pool(code,trade_date,limit_type,as_of)"

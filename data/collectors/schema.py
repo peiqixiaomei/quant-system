@@ -11,6 +11,8 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 import pandas as pd
 
+from data import limits as _limits
+
 # ---------------------------------------------------------------- 数据集契约列
 # 顺序与 contracts/db-schema.sql 对齐；as_of 由落地器统一写入。
 DATASET_COLUMNS: dict[str, list[str]] = {
@@ -114,26 +116,18 @@ def _infer_suffix(digits: str) -> str:
 
 
 def board_of(code: str) -> str:
-    """返回板别：main / star / chinext / bj。"""
-    digits, suffix = code.split(".")
-    if suffix == "BJ":
-        return "bj"
-    if digits.startswith(("688", "689")):
-        return "star"
-    if digits.startswith(("300", "301")):
-        return "chinext"
-    return "main"
+    """返回板别：main / star / chinext / bj（转发 data.limits.board_of）。"""
+    return _limits.board_of(code)
 
 
-# 板别涨跌幅阈值（%）。ST 仅主板收窄到 5%（创业板/科创板 ST 仍 20%）。
+# 板别涨跌幅阈值（%）。ST 仅主板收窄（创业板/科创板 ST 仍 20%）。
 BOARD_LIMIT = {"main": 10.0, "star": 20.0, "chinext": 20.0, "bj": 30.0}
 
 
-def limit_ratio(code: str, name: str | None = None) -> float:
-    board = board_of(code)
-    if name and "ST" in str(name).upper() and board == "main":
-        return 5.0
-    return BOARD_LIMIT[board]
+def limit_ratio(code: str, name: str | None = None, trade_date: str | None = None) -> float:
+    """板别涨跌幅（%）。name 含 ST 且为主板时走 ST 口径（深市按 trade_date 断点）。"""
+    is_st = bool(name) and "ST" in str(name).upper()
+    return _limits.limit_band_pct(code, is_st=is_st, trade_date=trade_date)
 
 
 def limit_price(pre_close: float, ratio_pct: float) -> float:

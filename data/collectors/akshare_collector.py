@@ -105,7 +105,7 @@ class AkShareCollector(BaseCollector):
         df = df[df["volume"].fillna(0) > 0].copy()
         # 涨停/跌停按板别阈值 + ST 标记判定
         limits = [
-            self._limit_flags(code, name, close, pre)
+            self._limit_flags(code, name, close, pre, date)
             for code, name, close, pre in zip(df["code"], df["name"], df["close"], df["pre_close"])
         ]
         df["is_limit_up"] = [x[0] for x in limits]
@@ -118,10 +118,11 @@ class AkShareCollector(BaseCollector):
         return df
 
     @staticmethod
-    def _limit_flags(code: str, name, close, pre_close) -> tuple[int | None, int | None]:
+    def _limit_flags(code: str, name, close, pre_close,
+                     trade_date: str | None = None) -> tuple[int | None, int | None]:
         if close is None or pre_close is None or pd.isna(close) or pd.isna(pre_close) or pre_close <= 0:
             return None, None
-        ratio = schema.limit_ratio(code, name)
+        ratio = schema.limit_ratio(code, name, trade_date=trade_date)
         up = schema.is_at_limit(float(close), float(pre_close), ratio, up=True)
         down = schema.is_at_limit(float(close), float(pre_close), ratio, up=False)
         return int(up), int(down)

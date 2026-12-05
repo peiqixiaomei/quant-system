@@ -264,7 +264,7 @@ class BaostockCollector(BaseCollector):
                 pre = _f(r[6])
                 # isST 来自日线响应（r[12]），比股票名判断可靠：外部注入股票池时没有 name
                 is_st = len(r) > 12 and r[12] == "1"
-                ratio = schema.limit_ratio(code, "ST" if is_st else None)
+                ratio = schema.limit_ratio(code, "ST" if is_st else None, trade_date=d)
                 rows.append({
                     "code": code,
                     "open": _f(r[2]), "high": _f(r[3]), "low": _f(r[4]), "close": close,
