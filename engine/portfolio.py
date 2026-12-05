@@ -32,7 +32,7 @@ class Portfolio:
     frozen_cash: float = 0.0
     positions: dict[str, Position] = field(default_factory=dict)
     # 统计
-    traded_notional: float = 0.0   # 单边成交额合计（买+卖）
+    traded_notional: float = 0.0   # 双边成交额合计（买入 + 卖出各计一次）
     realized_pnls: list[float] = field(default_factory=list)
     trade_count: int = 0
     fees_paid: float = 0.0

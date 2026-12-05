@@ -6,7 +6,9 @@
 - 最大回撤：净值序列的最大峰谷回撤（正数）。
 - 胜率：已实现盈亏为正的卖出笔数 / 总卖出笔数。
 - 盈亏比：平均盈利 / 平均亏损绝对值。
-- 换手：单边成交额合计 / 平均净值（期间总换手，未年化）。
+- 换手：双边成交额合计（买入 + 卖出）/ 平均净值（期间总换手，未年化）。
+  注意：``traded_notional`` 累加的是买卖两边的成交额，不是单边；若要与
+  「单边换手率」口径对照，需除以 2。报告里显式标注 ``turnover_side``。
 """
 from __future__ import annotations
 
@@ -71,7 +73,15 @@ def profit_loss_ratio(pnls: list[float]) -> float:
     return (sum(wins) / len(wins)) / (sum(losses) / len(losses))
 
 
+TURNOVER_SIDE = "two-sided"
+
+
 def turnover(traded_notional: float, equity: list[float]) -> float:
+    """双边（买 + 卖）成交额 / 平均净值。
+
+    ``traded_notional`` 由 ``Portfolio`` 同时累加买卖成交额，因此结果是
+    **双边**换手；除以 2 才是单边口径。这里不改数值，只把口径显式写清。
+    """
     if not equity:
         return 0.0
     avg = sum(equity) / len(equity)
@@ -87,6 +97,7 @@ def summarize(equity: list[float], pnls: list[float], traded_notional: float) ->
         "win_rate": round(win_rate(pnls), 6),
         "profit_loss_ratio": round(profit_loss_ratio(pnls), 6),
         "turnover": round(turnover(traded_notional, equity), 6),
+        "turnover_side": TURNOVER_SIDE,
         "n_periods": len(equity),
         "n_trades": len(pnls),
     }

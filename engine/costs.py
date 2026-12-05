@@ -50,12 +50,17 @@ def cost_sensitivity(
     fees: FeeModel | None = None,
     slippage_bps: Iterable[float] = (0, 5, 10, 20),
     commission_multiplier: Iterable[float] = (1, 2),
+    base_slippage_bps: float = 5.0,
+    base_commission_multiplier: float = 1.0,
     metric: str = "annual_return",
 ) -> dict:
     """逐档跑 ``run(matcher)``，返回成本表与死亡成本。
 
     ``run`` 必须返回至少含 ``metric`` 的 dict。死亡成本定义：从低到高第一档
     ``metric <= 0`` 的滑点；若都不为负则为 ``None``。
+
+    成本基数不再写死：``base_slippage_bps`` / ``base_commission_multiplier``
+    显式给出「基准档」，并原样回写到输出，报告据此标注。
     """
     fees = fees or FeeModel()
     rows = []
@@ -72,7 +77,12 @@ def cost_sensitivity(
             out, value, error = {}, None, f"{type(exc).__name__}: {exc}"
         rows.append({**scenario, "metric": value, "error": error, "result": out})
     base = next(
-        (r for r in rows if r["slippage_bps"] == 5.0 and r["commission_multiplier"] == 1.0),
+        (
+            r
+            for r in rows
+            if r["slippage_bps"] == float(base_slippage_bps)
+            and r["commission_multiplier"] == float(base_commission_multiplier)
+        ),
         None,
     )
     base_value = base["metric"] if base else None
@@ -98,6 +108,14 @@ def cost_sensitivity(
             "min_commission": fees.min_commission,
             "stamp_duty_bps": fees.stamp_duty_bps,
             "transfer_fee_bps": fees.transfer_fee_bps,
+        },
+        "base_scenario": {
+            "slippage_bps": float(base_slippage_bps),
+            "commission_multiplier": float(base_commission_multiplier),
+            "label": (
+                f"slip={float(base_slippage_bps):g}bps, "
+                f"comm×{float(base_commission_multiplier):g}"
+            ),
         },
         "rows": rows,
         "base": base_value,

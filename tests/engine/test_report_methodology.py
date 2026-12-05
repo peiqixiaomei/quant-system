@@ -18,12 +18,14 @@ def test_payload_has_evidence_and_seed(payload):
     assert ev["seed"] == report.EVIDENCE_SEED
     assert ev["random_draws"] == report.RANDOM_DRAWS
     assert ev["universe_boot"] == report.UNIVERSE_BOOT
-    assert ev["multiple_testing"]["tested_n"] == len(payload["results"]) + len(
+    mt = ev["multiple_testing"]
+    # B3：tested_n 除了主表 + ST 对照，还要计入试过又放弃的扰动/起点配置。
+    assert mt["tested_n_with_pvalues"] == len(payload["results"]) + len(
         payload["st_control"]
     )
-    assert ev["multiple_testing"]["expected_false_positives"] == pytest.approx(
-        0.05 * ev["multiple_testing"]["tested_n"]
-    )
+    assert mt["tested_n"] == mt["tested_n_with_pvalues"] + len(mt["extra_tested"])
+    assert mt["tested_n"] >= mt["tested_n_with_pvalues"]
+    assert mt["expected_false_positives"] == pytest.approx(0.05 * mt["tested_n"])
 
 
 def test_every_main_result_has_significance_and_credibility(payload):
@@ -32,6 +34,13 @@ def test_every_main_result_has_significance_and_credibility(payload):
         assert "credibility" in r
         assert 0 <= r["credibility"]["score"] <= 9
         assert r["credibility"]["rating"] in {"低", "中", "高"}
+        # direction 是 PR #2 的 int（参与稳健性评分）；sig_direction 是展示枚举。
+        assert r["credibility"]["direction"] in {-1, 0, 1}
+        assert r["credibility"]["sig_direction"] in {
+            "significant_positive",
+            "significant_negative",
+            "not_significant",
+        }
         assert r["significance"]["p_value"] == pytest.approx(r["significance"]["p_value"])
     assert any(
         r["credibility"]["components"]["robustness"]["score"] == 0

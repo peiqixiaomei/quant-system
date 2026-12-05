@@ -91,6 +91,46 @@ def test_cost_sensitivity_doubled_commission_lowers_metric():
     assert two["metric"] < one["metric"]
 
 
+def test_b5_base_scenario_is_explicit_and_reported():
+    def run(matcher):
+        return {"annual_return": 0.1}
+
+    out = costs.cost_sensitivity(run, base_slippage_bps=10.0, base_commission_multiplier=2.0)
+    assert out["base_scenario"] == {
+        "slippage_bps": 10.0,
+        "commission_multiplier": 2.0,
+        "label": "slip=10bps, comm×2",
+    }
+    # 基准档随参数变化，不再写死 5bps/1x
+    assert out["base"] == pytest.approx(0.1)
+
+
+def test_b5_default_base_is_still_5bps_1x():
+    """默认基准档必须是 5bps/1x：survives 依赖那一行，默认值一变全被挡在门外。"""
+
+    def run(matcher):
+        # 只有 5bps/1x 那档为正，其他档为负
+        if matcher.slippage_bps == 5 and matcher.fees.commission_bps == FeeModel().commission_bps:
+            return {"annual_return": 0.2}
+        return {"annual_return": -0.1}
+
+    out = costs.cost_sensitivity(run)
+    assert out["base_scenario"]["slippage_bps"] == 5.0
+    assert out["base_scenario"]["commission_multiplier"] == 1.0
+    assert out["base"] == pytest.approx(0.2)
+    # 基准档落在正确的行上；最苛刻档为负，所以不通过成本检查
+    assert out["base_positive"] is True
+    assert out["survives"] is False
+
+
+def test_b6_turnover_is_two_sided():
+    from engine import metrics
+
+    # traded_notional 同时累加买卖两边，换手是双边口径
+    assert metrics.turnover(200.0, [100.0]) == pytest.approx(2.0)
+    assert metrics.summarize([100.0, 100.0], [], 200.0)["turnover_side"] == "two-sided"
+
+
 def test_cost_sensitivity_records_error():
     def run(matcher):
         if matcher.slippage_bps == 10:

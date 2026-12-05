@@ -7,7 +7,11 @@ benchmark_equity），输出是 JSON 友好的 dict，供 `engine.report` 渲染
 - 显著性检验的对象是**日超额收益**（策略日收益 − 基准日收益），不是年化收益。
   年化收益是复利变换，直接对年化做 t 检验会掩盖日频波动。
 - 窗口之间不重叠（step == test），但窗口内日收益有自相关；用 Newey-West HAC。
-- 多重检验的 m 是「报告里实际跑过的配置数」，包括 ST 对照档；不能只数主表。
+  H 日重叠收益的 lag 默认 ``max(5, holding_days - 1)``，实际值写进输出。
+- 多重检验的 m 是「报告里实际跑过的配置数」，包括 ST 对照档与试过又放弃的
+  扰动配置；不能只数主表。
+- 「显著」与「方向」是两个维度：显著为正加分，显著为负给负分并单列方向，
+  不显著时 t 的正负不作结论。
 - 随机基准/股票池 bootstrap 的 seed 必须写进 payload，报告里原样展示。
 """
 
@@ -51,7 +55,11 @@ def equity_from_returns(returns: Sequence[float], start: float = 1.0) -> list[fl
 
 
 def result_significance(result: dict, *, alpha: float = 0.05, lags: int = 5) -> dict:
-    """对单个配置的日超额收益做 HAC t 检验（双侧）。"""
+    """对单个配置的日超额收益做 HAC t 检验（双侧）。
+
+    日收益是队列**每日盯市**的序列，不是重叠累计收益，不存在 H=20 的
+    MA(H) 自相关；``lags=5`` 已足够（实测见报告口径说明）。
+    """
     excess = result.get("excess_returns") or []
     out = stats.mean_significance(excess, lags=lags, alpha=alpha, h0=0.0)
     out["signal"] = result.get("signal")
@@ -62,11 +70,17 @@ def result_significance(result: dict, *, alpha: float = 0.05, lags: int = 5) -> 
 
 
 def multiple_testing_for_results(
-    results: Sequence[dict], *, alpha: float = 0.05, lags: int = 5
+    results: Sequence[dict],
+    *,
+    alpha: float = 0.05,
+    lags: int = 5,
+    extra_tested: Sequence[dict] | None = None,
 ) -> dict:
     """对报告里所有配置的日超额收益做多重检验。
 
-    每个配置一个双侧 p 值；m = len(results)。同时给出 Bonferroni 与 BH。
+    每个配置一个双侧 p 值；同时给出 Bonferroni 与 BH。``tested_n`` 是「实际
+    尝试过的配置总数」，包括报告里试过又放弃的扰动配置（``extra_tested``）——
+    它们没有 p 值，不进入 BH，但必须计入多重尝试次数，否则会低估假阳性。
     """
     per = [result_significance(r, alpha=alpha, lags=lags) for r in results]
     p_values = [r["p_value"] for r in per]
@@ -74,8 +88,12 @@ def multiple_testing_for_results(
     mt["per_config"] = per
     mt["lag"] = lags
     mt["p_value_side"] = "two-sided"
-    mt["tested_n"] = len(results)
-    mt["expected_false_positives"] = round(len(results) * alpha, 6)
+    extra = list(extra_tested or [])
+    # BH/Bonferroni 只在有 p 值的配置上做；tested_n 额外计入无 p 值的尝试。
+    mt["tested_n_with_pvalues"] = len(results)
+    mt["tested_n"] = len(results) + len(extra)
+    mt["extra_tested"] = extra
+    mt["expected_false_positives"] = round(mt["tested_n"] * alpha, 6)
     mt["expected_false_positives_note"] = (
         "m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，"
         "不是 7 个拒绝里约有 0.5 个是错的"
@@ -121,26 +139,49 @@ def _score_sample(result: dict) -> tuple[int, str]:
     return 0, f"{trades} 笔交易 / {windows} 个样本外窗口（不足）"
 
 
+SIGNIFICANCE_TIERS = (
+    ("significant_positive", "显著为正"),
+    ("significant_negative", "显著为负"),
+    ("not_significant", "不显著"),
+)
+
+
+def significance_direction(
+    per: dict, *, bh_p: float | None = None, alpha: float = 0.05
+) -> str:
+    """把「显著」与「方向」拆成两个维度，返回方向标记。
+
+    ``per`` 是 ``result_significance`` 的输出（含 t / p_value）。给出
+    ``bh_p`` 时以 BH 校正后的 p 判定显著（报告口径）；否则用原始 p。
+    只有显著配置才带方向；不显著一律 ``not_significant``，不把 t 的正负
+    当结论。
+    """
+    if bh_p is not None:
+        significant = bh_p <= alpha
+    else:
+        significant = bool(per.get("significant"))
+    if not significant:
+        return "not_significant"
+    return "significant_positive" if float(per.get("t") or 0.0) > 0 else "significant_negative"
+
+
 def _score_significance(result: dict, mt: dict) -> tuple[int, str]:
+    """显著性 0-3 分，只看「这个配置的结论是否在统计上站得住」。
+
+    分数与方向无关：显著为负同样拿 2/3 分，因为「信号无效」这个结论本身
+    可靠。方向由 ``credibility()`` 的 ``direction``（int）与 ``sig_direction``
+    （展示用枚举）单独表达。
+
+    分档：
+    - BH p<=0.01 -> 3；BH p<=0.05 -> 2
+    - BH p>0.05 -> 0（原始 p 单独达标不给分：报告以 BH 校正为准）
+    """
     key = (
         result.get("signal"),
         result.get("holding_days"),
         tuple(sorted((result.get("params") or {}).items())),
     )
     per = None
-    for row in mt.get("per_config", []):
-        row_key = (
-            row.get("signal"),
-            row.get("holding_days"),
-            tuple(sorted((row.get("params") or {}).items())),
-        )
-        if row_key == key:
-            per = row
-            break
-    if per is None:
-        return 0, "未找到该配置的检验结果"
-    raw_p = per.get("p_value", 1.0)
-    # 找到对应的 BH adjusted p
     idx = None
     for i, row in enumerate(mt.get("per_config", [])):
         row_key = (
@@ -149,18 +190,21 @@ def _score_significance(result: dict, mt: dict) -> tuple[int, str]:
             tuple(sorted((row.get("params") or {}).items())),
         )
         if row_key == key:
-            idx = i
+            per, idx = row, i
             break
+    if per is None:
+        return 0, "未找到该配置的检验结果"
+    raw_p = per.get("p_value", 1.0)
     bh_p = (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [1.0])[
         idx if idx is not None else 0
     ]
-    if bh_p <= 0.01:
-        return 3, f"BH 校正后 p={bh_p:.4g}（原始 p={raw_p:.4g}）"
-    if bh_p <= 0.05:
-        return 2, f"BH 校正后 p={bh_p:.4g}（原始 p={raw_p:.4g}）"
-    if raw_p <= 0.05:
-        return 1, f"原始 p={raw_p:.4g}，但 BH 校正后 p={bh_p:.4g}（不显著）"
-    return 0, f"原始 p={raw_p:.4g}，BH 校正后 p={bh_p:.4g}（不显著）"
+    t = float(per.get("t") or 0.0)
+    dir_text = "为正" if t > 0 else "为负"
+    if bh_p > 0.05:
+        raw_note = "（原始 p 达标但未过多重检验）" if raw_p <= 0.05 else ""
+        return 0, f"t={t:.2f}，原始 p={raw_p:.4g}，BH 校正后 p={bh_p:.4g}{raw_note}"
+    pts = 3 if bh_p <= 0.01 else 2
+    return pts, f"t={t:.2f}{dir_text}，BH 校正后 p={bh_p:.4g}"
 
 
 def _direction(result: dict, robustness: dict) -> int:
@@ -265,6 +309,10 @@ def credibility(
 
     ``evaluated=False`` 表示该配置没有单独跑稳健性（报告只对代表配置跑了
     参数扰动/随机基准/成本），稳健性记 0 分并明确标注，不能借用其他配置的分数。
+
+    高分 = **结论可信**，不是策略赚钱：一个处处一致的负结论同样可以拿高分。
+    ``direction``（int，参与稳健性评分）与 ``sig_direction``（字符串枚举，
+    仅用于展示显著方向）并存，互不覆盖。
     """
     s_sample, n_sample = _score_sample(result)
     s_sig, n_sig = _score_significance(result, mt)
@@ -273,6 +321,14 @@ def credibility(
         s_rob, n_rob = _score_robustness(robustness, random_bench, cost, direction)
     else:
         s_rob, n_rob = 0, "未单独评估（仅代表配置做了稳健性）"
+    per, idx = _find_per_config(result, mt)
+    if per:
+        bh_p = (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [None])[idx]
+        sig_direction = significance_direction(per, bh_p=bh_p)
+        t_value = per.get("t")
+    else:
+        sig_direction = "unknown"
+        t_value = None
     total = s_sample + s_sig + s_rob
     if total >= 7:
         rating = "高"
@@ -285,12 +341,37 @@ def credibility(
         "max_score": 9,
         "rating": rating,
         "direction": direction,
+        "sig_direction": sig_direction,
+        "t": t_value,
         "components": {
             "sample": {"score": s_sample, "max": 3, "note": n_sample},
-            "significance": {"score": s_sig, "max": 3, "note": n_sig},
+            "significance": {
+                "score": s_sig,
+                "max": 3,
+                "sig_direction": sig_direction,
+                "t": t_value,
+                "note": n_sig,
+            },
             "robustness": {"score": s_rob, "max": 3, "note": n_rob},
         },
     }
+
+
+def _find_per_config(result: dict, mt: dict) -> tuple[dict | None, int | None]:
+    key = (
+        result.get("signal"),
+        result.get("holding_days"),
+        tuple(sorted((result.get("params") or {}).items())),
+    )
+    for i, row in enumerate(mt.get("per_config", [])):
+        row_key = (
+            row.get("signal"),
+            row.get("holding_days"),
+            tuple(sorted((row.get("params") or {}).items())),
+        )
+        if row_key == key:
+            return row, i
+    return None, None
 
 
 def verdict(
@@ -348,7 +429,34 @@ def verdict(
             and su_positive
         ):
             overturned.append(r)
-    if overturned:
+    # 显著方向：只看**主表**里 BH 校正后显著的配置，t 的正负决定显著方向。
+    # ST 对照等非主表配置不进入这里，否则文字里的「主配置 N 个」会对不上。
+    result_keys = {
+        (
+            r.get("signal"),
+            r.get("holding_days"),
+            tuple(sorted((r.get("params") or {}).items())),
+        )
+        for r in results
+    }
+    sig_positive = []
+    sig_negative = []
+    for i, row in enumerate(mt.get("per_config", [])):
+        row_key = (
+            row.get("signal"),
+            row.get("holding_days"),
+            tuple(sorted((row.get("params") or {}).items())),
+        )
+        if row_key not in result_keys:
+            continue
+        bh_p = (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [1.0])[i]
+        if bh_p > 0.05:
+            continue
+        (sig_positive if float(row.get("t") or 0.0) > 0 else sig_negative).append(row)
+    if not positives and not negatives:
+        verdict = "no_data"
+        text = "没有可用配置，无法判断；补齐数据后重跑。"
+    elif overturned:
         verdict = "overturned"
         text = (
             "至少一个配置在多重检验校正后显著为正，且通过参数、随机基准与成本"
@@ -357,14 +465,50 @@ def verdict(
     elif positives and negatives:
         verdict = "uncertain"
         text = "方向混杂：部分配置为正、部分为负，且没有配置通过全部校正与稳健性检查。"
+    elif positives:
+        verdict = "positive_but_not_robust"
+        text = (
+            f"{len(positives)} 个主配置的年化超额全部为正，但没有一个同时通过"
+            "多重检验校正、参数扰动、随机基准、成本与股票池稳健性检查；"
+            "原结论「信号无效」未被推翻，也不能据此宣称信号有效。"
+        )
+    elif sig_negative:
+        verdict = "stronger"
+        text = (
+            f"所有主配置的年化超额均为负，其中 {len(sig_negative)} 个在 BH 校正后"
+            "显著为负（显著反向）；原结论「信号无效」更强。"
+        )
     else:
         verdict = "stronger"
-        text = "所有主配置的年化超额仍为负，BH 校正后没有显著为正的配置；原结论「信号无效」更强。"
+        text = (
+            "所有主配置的年化超额均为负，但没有任何配置在 BH 校正后显著（正负皆无）；"
+            "方向与显著性都指向原结论「信号无效」，但统计证据强度一般。"
+        )
     return {
         "verdict": verdict,
         "text": text,
         "n_positive": len(positives),
         "n_negative": len(negatives),
+        "n_significant_positive": len(sig_positive),
+        "n_significant_negative": len(sig_negative),
+        "significant_directions": [
+            {
+                "signal": row.get("signal"),
+                "params": row.get("params"),
+                "holding_days": row.get("holding_days"),
+                "t": row.get("t"),
+                "bh_p": (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [None])[i],
+                "direction": "positive" if float(row.get("t") or 0.0) > 0 else "negative",
+            }
+            for i, row in enumerate(mt.get("per_config", []))
+            if (
+                row.get("signal"),
+                row.get("holding_days"),
+                tuple(sorted((row.get("params") or {}).items())),
+            )
+            in result_keys
+            and (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [1.0])[i] <= 0.05
+        ],
         "overturned_configs": [
             {
                 "signal": r.get("signal"),
@@ -394,9 +538,17 @@ def checks() -> dict:
     """报告里必须显式列出的两项排除检查。"""
     return {
         "multiple_testing": {
-            "counted": "报告实际跑过的全部配置（主表 + ST 对照），不是只数主表",
+            "counted": (
+                "报告实际跑过的全部配置（主表 + ST 对照 + 试过又放弃的扰动配置），"
+                "不是只数主表"
+            ),
             "side": "双侧",
-            "overlap": "窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）",
+            "overlap": (
+                "窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）。"
+                "日收益是队列**每日盯市**，不是 H 日重叠累计收益，不存在 MA(H) "
+                "自相关：H=20 实测 HAC(5)/iid 标准误比在 0.96~1.05，lag 取 5/19/39 "
+                "对 Bonferroni 与 BH 拒绝数无影响"
+            ),
             "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
             "dependence": "10 个配置高度相关，BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
             "expected_fp": "m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」",
@@ -412,6 +564,8 @@ def checks() -> dict:
 
 
 __all__ = [
+    "SIGNIFICANCE_TIERS",
+    "significance_direction",
     "window_daily_series",
     "equity_from_returns",
     "result_significance",

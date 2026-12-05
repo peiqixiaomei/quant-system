@@ -255,12 +255,13 @@ def run_suite(db: str, start: str = START, end: str = END, aux_db: str | None = 
                 store, pool, calendar, closes, aux, cache, signal_id, params, holding, start, end
             )
         )
-    payload["evidence"] = _summarize_evidence(
-        results,
-        st_control,
-        evidence,
-        mt=methodology.multiple_testing_for_results(results + st_control),
+    # B3：扰动/起点/股票池子样本等「试过但没进主表」的配置也要计入多重检验的
+    # tested_n，否则会低估「挑最好一个」的假阳性。
+    extra_tested = [cfg for e in evidence for cfg in e.get("extra_tested", [])]
+    mt = methodology.multiple_testing_for_results(
+        results + st_control, extra_tested=extra_tested
     )
+    payload["evidence"] = _summarize_evidence(results, st_control, evidence, mt=mt)
     return payload
 
 
@@ -432,6 +433,8 @@ def _evidence_one(
             cache,
         )
     )
+    # B3：列出「试过但没进主表」的配置，供多重检验计入 tested_n。
+    extra_tested = _extra_tested_configs(signal_id, params, holding, param_rows, start_rows)
     return {
         "signal": signal_id,
         "params": params,
@@ -445,6 +448,7 @@ def _evidence_one(
         "universe_bootstrap": universe,
         "strategy_universe_bootstrap": strategy_universe,
         "cost": cost,
+        "extra_tested": extra_tested,
     }
 
 
@@ -453,6 +457,41 @@ def _oos_span(wf) -> tuple[str, str, int]:
     if not wf.windows:
         raise ValueError("没有 walkforward 窗口，无法确定样本外区间")
     return wf.windows[0].test_start, wf.windows[-1].test_end, len(wf.windows)
+
+
+def _extra_tested_configs(
+    signal_id: str, params: dict, holding: int, param_rows: dict, start_rows: dict
+) -> list[dict]:
+    """把参数扰动与起点敏感性里实际跑过的配置列出来。
+
+    这些配置进过回测、影响过「挑哪个参数报告」的选择，但没有进入主表的
+    显著性检验，因此只计次数、不参与 BH。
+    """
+    out = []
+    for row in param_rows.get("rows", []):
+        if row.get("param") == "base" or row.get("error"):
+            continue
+        out.append(
+            {
+                "signal": signal_id,
+                "params": dict(row.get("params") or {}),
+                "holding_days": holding,
+                "kind": "parameter_perturbation",
+            }
+        )
+    for row in start_rows.get("rows", []):
+        if row.get("error"):
+            continue
+        out.append(
+            {
+                "signal": signal_id,
+                "params": dict(params),
+                "holding_days": holding,
+                "start": row.get("start"),
+                "kind": "start_date",
+            }
+        )
+    return out
 
 
 def _param_evidence(
@@ -580,13 +619,17 @@ def _render_evidence_head(a, payload: dict) -> None:
         "stronger": "原结论更强（信号无效）",
         "overturned": "原结论被推翻（存在稳健的正超额配置）",
         "uncertain": "方向混杂，原结论既未加强也未推翻",
+        "positive_but_not_robust": "全为正但未过稳健性，原结论未被推翻",
+        "no_data": "无有效配置，无法判断",
     }
     a("## 结论可信度（先读这一节）")
     a("")
     a(f"**判定：{labels.get(v['verdict'], v['verdict'])}。** {v['text']}")
     a("")
     a(
-        f"- 多重检验：共测试 **{mt['tested_n']}** 个配置（主表 + ST 对照），"
+        f"- 多重检验：共测试 **{mt['tested_n']}** 个配置（主表 + ST 对照 + "
+        f"试过又放弃的扰动配置 {len(mt.get('extra_tested', []))} 个），"
+        f"其中 {mt.get('tested_n_with_pvalues', mt['tested_n'])} 个有 p 值进入校正；"
         f"alpha={mt['alpha']:.2f}，complete null 下期望假阳性 "
         f"**{mt['expected_false_positives']:.2f}** 个；"
         f"Bonferroni 拒绝 {mt['bonferroni']['n_rejected']} 个，"
@@ -598,22 +641,36 @@ def _render_evidence_head(a, payload: dict) -> None:
         "两次报告分布应逐位相同。"
     )
     a(
-        "- p 值均为**双侧**；显著性检验对象是**日超额收益**，用 Newey-West HAC(lag=5)，"
-        "不把重叠窗口当独立样本。"
+        "- p 值均为**双侧**；显著性检验对象是**日超额收益**，用 Newey-West HAC(lag=5)。"
+        "日收益是队列每日盯市，不是 H 日重叠累计收益，不存在 MA(H) 自相关；"
+        "H=20 实测 HAC(5)/iid 标准误比在 0.96~1.05。"
     )
     a("")
     a("### 各配置可信度")
     a("")
-    a("| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3) | 稳健性(0-3) | 合计 | 评级 |")
-    a("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    a(
+        "| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3) | 方向 | t | 稳健性(0-3) "
+        "| 合计 | 评级 |"
+    )
+    a("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    direction_labels = {
+        "significant_positive": "显著为正",
+        "significant_negative": "显著为负",
+        "not_significant": "不显著",
+        "unknown": "—",
+    }
     for r in payload["results"]:
         c = r.get("credibility")
         if not c:
             continue
         comp = c["components"]
+        t = comp["significance"].get("t")
+        sig_dir = c.get("sig_direction")
         a(
             f"| {r['signal']} | {r['param_label']} | {r['holding_days']} | "
             f"{comp['sample']['score']} | {comp['significance']['score']} | "
+            f"{direction_labels.get(sig_dir, sig_dir)} | "
+            f"{'—' if t is None else f'{t:+.2f}'} | "
             f"{comp['robustness']['score']} | **{c['score']}/9** | **{c['rating']}** |"
         )
     a("")
@@ -625,7 +682,7 @@ def _render_evidence_head(a, payload: dict) -> None:
         "**评分衡量的是「结论是否可信」，不是「策略是否赚钱」**："
         "稳健性按主表方向计分，全负但处处一致的配置同样可以拿满分；"
         "低分表示「证据自相矛盾、无法判断」，不代表策略差。"
-        "评级：0-3 低、4-6 中、7-9 高。"
+        "评级：0-3 低、4-6 中、7-9 高。「方向」「t」两列只展示显著性方向，不参与评分。"
     )
     a("")
     a("### 排除检查（结论被推翻前必须先过）")
@@ -671,14 +728,18 @@ def _render_multiple_testing(a, ev: dict) -> None:
     a("## 4. 多重检验校正（Bonferroni 与 Benjamini-Hochberg）")
     a("")
     _render_evidence_map(a, ev)
+    n_extra = len(mt.get("extra_tested", []))
     a(
-        f"- 测试数 **N={mt['tested_n']}**：主表 8 个配置 + ST 对照 2 个。"
+        f"- 测试数 **N={mt['tested_n']}**：主表 + ST 对照 "
+        f"{mt.get('tested_n_with_pvalues', mt['tested_n'])} 个有 p 值进入 BH，"
+        f"另有 {n_extra} 个试过又放弃的扰动/起点配置只计入 N。"
         f"alpha={mt['alpha']:.2f}，**complete null 下期望假阳性 "
         f"{mt['expected_false_positives']:.2f} 个**。"
     )
     a(
         "- 原假设：日超额收益均值 = 0；备择：≠ 0（**双侧**）。"
-        "日超额用 Newey-West HAC(lag=5) 估计标准误。"
+        "日超额用 Newey-West HAC(lag=5) 估计标准误——日收益是队列每日盯市，"
+        "不是 H 日重叠累计收益，不存在 MA(H) 自相关。"
     )
     a(
         "- 读法：Bonferroni 控制族错误率，最保守；BH 控制 FDR，更适合「先筛一批候选」。"
@@ -691,23 +752,42 @@ def _render_multiple_testing(a, ev: dict) -> None:
         a(f"- **期望假阳性的口径**：{mt['expected_false_positives_note']}。")
     a("")
     a(
-        "| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 原始 p | Bonferroni p | BH p | BH 拒绝 |"
+        "| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 方向 | 原始 p "
+        "| Bonferroni p | BH p | BH 拒绝 |"
     )
-    a("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    a("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for i, row in enumerate(mt["per_config"]):
         bon = mt["bonferroni"]["adjusted_p_values"][i]
         bh = mt["benjamini_hochberg"]["adjusted_p_values"][i]
+        direction = methodology.significance_direction(row, bh_p=bh, alpha=mt["alpha"])
+        dir_label = {
+            "significant_positive": "显著为正",
+            "significant_negative": "**显著为负**",
+            "not_significant": "不显著",
+        }[direction]
         a(
             f"| {row['signal']} | {_param_label(row['signal'], row['params'])} | "
             f"{row['holding_days']} | {_pp(row['annual_excess'])} | "
-            f"{row['mean'] * 100:+.3f}%/日 | {row['t']:.2f} | {row['p_value']:.4g} | "
-            f"{bon:.4g} | {bh:.4g} | {'是' if bh <= mt['alpha'] else '否'} |"
+            f"{row['mean'] * 100:+.3f}%/日 | {row['t']:+.2f} | {dir_label} | "
+            f"{row['p_value']:.4g} | {bon:.4g} | {bh:.4g} | "
+            f"{'是' if bh <= mt['alpha'] else '否'} |"
         )
     a("")
     a(
-        "**注意**：N 包含 ST 对照档，因为它们在同一个报告里被同时查看；"
-        "若只数主表 8 个，会低估「挑最好一个」的假阳性概率。"
+        "**注意**：N 包含 ST 对照档与试过又放弃的扰动配置，因为它们在同一个报告里"
+        "被同时查看；若只数主表，会低估「挑最好一个」的假阳性概率。"
     )
+    if n_extra:
+        a("")
+        a("试过又放弃的配置（只计入 N，不参与 BH）：")
+        a("")
+        a("| 信号 | 参数 | 持有 | 类型 | 起点 |")
+        a("| --- | --- | --- | --- | --- |")
+        for cfg in mt["extra_tested"]:
+            a(
+                f"| {cfg['signal']} | {_param_label(cfg['signal'], cfg.get('params') or {})} | "
+                f"{cfg.get('holding_days')} | {cfg.get('kind')} | {cfg.get('start') or '—'} |"
+            )
     a("")
 
 
@@ -884,7 +964,15 @@ def _render_random_table(a, r: dict) -> None:
 
 
 def _render_cost_table(a, c: dict) -> None:
-    a("**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）")
+    base_cfg = c.get("base_scenario") or {
+        "slippage_bps": 5.0,
+        "commission_multiplier": 1.0,
+        "label": "slip=5bps, comm×1",
+    }
+    a(
+        "**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）。"
+        f"基准档：**{base_cfg['label']}**。"
+    )
     a("")
     a("| 滑点 bps | 佣金倍数 | 年化 | 交易笔数 | 备注 |")
     a("| --- | --- | --- | --- | --- |")
@@ -892,8 +980,8 @@ def _render_cost_table(a, c: dict) -> None:
         m = row.get("result") or {}
         note = row.get("error") or ""
         if (
-            row["slippage_bps"] == 5.0
-            and row["commission_multiplier"] == 1.0
+            row["slippage_bps"] == base_cfg["slippage_bps"]
+            and row["commission_multiplier"] == base_cfg["commission_multiplier"]
             and c.get("base") is not None
         ):
             note = note + " 基准档" if note else "基准档"
@@ -905,7 +993,7 @@ def _render_cost_table(a, c: dict) -> None:
     base = c.get("base")
     if base is not None and base <= 0:
         a(
-            "**基准档（5bps、1× 佣金）已经为负；0bps 档也为负，说明亏损不是成本造成的，"
+            f"**基准档（{base_cfg['label']}）已经为负；0bps 档也为负，说明亏损不是成本造成的，"
             "而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，"
             "也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。"
         )
@@ -1103,6 +1191,10 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("| 持有 | 建仓后第 H 个交易日开盘整批卖出；跌停/停牌顺延 |")
     a(f"| 组合 | 每批等权持有 top {payload['top_n']}，预算 = 当日收盘净值 / H |")
     a("| 费用 | 佣金万 2.5（最低 5 元）、印花税卖出千 1、过户费万 0.1 |")
+    a(
+        "| 换手 | **双边**口径：买入 + 卖出成交额合计 / 平均净值"
+        "（`turnover_side=\"two-sided\"`）；单边口径需除以 2 |"
+    )
     a("| 基准 | 等权全市场，逐日再平衡，无成本；与策略同口径按窗口归一拼接 |")
     a(
         "| 拼接 | 每段净值除以该段起点后接续（与 `engine.walkforward._chain` 同法），"

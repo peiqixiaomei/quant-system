@@ -110,6 +110,32 @@ def test_credibility_rewards_consistently_negative_conclusion():
     assert out["rating"] in {"中", "高"}
 
 
+def test_credibility_negative_winner_keeps_high_score_regression():
+    """回归：longtou ms=3 H=5 的形状（样本 3 + 显著性 2 + 稳健 3）必须仍是 8/9 高。
+
+    分数衡量「结论可信」，全负但处处一致不扣分；一旦方向一致评分被改回
+    「赚钱才给分」，这里会掉到 5/9 并变「中」。
+    """
+    r = _result(excess_ann=-0.731415, trades=1196, windows=9)
+    r["holding_days"] = 5
+    mt = methodology.multiple_testing_for_results([r])
+    # 让 BH p 落在 (0.01, 0.05] 区间，对应显著性 2 分
+    mt["benjamini_hochberg"]["adjusted_p_values"] = [0.03]
+    out = methodology.credibility(
+        r,
+        mt,
+        _consistent_negative_robustness(),
+        {"percentile": 0.0},
+        {"survives": False, "death": None, "worst_case": {"metric": -0.6}},
+    )
+    assert out["components"]["sample"]["score"] == 3
+    assert out["components"]["significance"]["score"] == 2
+    assert out["components"]["robustness"]["score"] == 3
+    assert out["score"] == 8
+    assert out["rating"] == "高"
+    assert out["direction"] == -1
+
+
 def test_credibility_rewards_consistently_positive_conclusion():
     r = _result(excess_ann=0.4)
     mt = methodology.multiple_testing_for_results([r])
@@ -266,3 +292,123 @@ def test_time_evidence_from_result():
     out = methodology.time_evidence_from_result(r)
     assert out["years"]
     assert out["best_year"] in {"2024", "2025"}
+
+
+# ---------------------------------------------------------------- A1 方向
+def test_significance_direction_splits_sign_from_significance():
+    assert (
+        methodology.significance_direction({"t": -5.0, "significant": True})
+        == "significant_negative"
+    )
+    assert (
+        methodology.significance_direction({"t": 5.0, "significant": True})
+        == "significant_positive"
+    )
+    # 不显著时 t 的正负不作结论
+    assert (
+        methodology.significance_direction({"t": -5.0, "significant": False})
+        == "not_significant"
+    )
+
+
+def test_a1_significant_negative_still_scores_as_credible_conclusion():
+    """显著为负 = 结论「信号无效」可靠，显著性照样给满分；方向单列。"""
+    r = _result(excess_ann=-0.7314)
+    r["excess_returns"] = [-0.002, -0.001] * 30
+    mt = methodology.multiple_testing_for_results([r])
+    per = mt["per_config"][0]
+    assert per["t"] < 0 and per["significant"] is True
+    out = methodology.credibility(
+        r,
+        mt,
+        {"fragile_params": [], "time": {}, "starts": {}},
+        None,
+        None,
+    )
+    assert out["direction"] == -1
+    assert out["sig_direction"] == "significant_negative"
+    assert out["components"]["significance"]["score"] == 3
+    assert out["rating"] in {"中", "高"}
+
+
+# ---------------------------------------------------------------- A2 撤回：lag 固定 5
+def test_a2_lag_is_fixed_at_five():
+    """A2 撤回：日收益是队列每日盯市，不存在 MA(H) 重叠，lag 固定 5。"""
+    import inspect
+
+    sig = inspect.signature(methodology.result_significance)
+    assert sig.parameters["lags"].default == 5
+    mt_sig = inspect.signature(methodology.multiple_testing_for_results)
+    assert mt_sig.parameters["lags"].default == 5
+    r = {
+        "signal": "sig",
+        "params": {},
+        "holding_days": 20,
+        "excess": {"annual_return": 0.0},
+        "excess_returns": [0.001, -0.001] * 20,
+    }
+    out = methodology.result_significance(r)
+    assert out["lags"] == 5
+    assert methodology.multiple_testing_for_results([r])["lag"] == 5
+
+
+def test_a2_checks_explain_daily_marking_not_overlapping():
+    text = methodology.checks()["multiple_testing"]["overlap"]
+    assert "lag=5" in text
+    assert "每日盯市" in text
+    assert "MA(H)" in text
+
+
+# ---------------------------------------------------------------- A3 verdict
+def test_a3_all_positive_but_not_robust_is_its_own_branch():
+    results = [
+        _result(excess_ann=0.1, params={"x": 1}),
+        _result(excess_ann=0.2, params={"x": 2}),
+    ]
+    mt = methodology.multiple_testing_for_results(results)
+    out = methodology.verdict(results, mt, {}, None, {})
+    assert out["verdict"] == "positive_but_not_robust"
+    assert out["n_positive"] == 2 and out["n_negative"] == 0
+    assert "为正" in out["text"]
+    assert "为负" not in out["text"]
+
+
+def test_a3_all_negative_insignificant_branch_text():
+    results = [_result(excess_ann=-0.1), _result(excess_ann=-0.2, params={"x": 2})]
+    mt = methodology.multiple_testing_for_results(results)
+    out = methodology.verdict(results, mt, {}, None, {})
+    assert out["verdict"] == "stronger"
+    assert "均为负" in out["text"]
+    assert "显著为负" not in out["text"]  # 不显著时不能宣称显著反向
+
+
+def test_a3_empty_results_is_no_data():
+    out = methodology.verdict([], {"per_config": [], "benjamini_hochberg": {}}, {}, None, {})
+    assert out["verdict"] == "no_data"
+    # 空结果是最危险的一支：绝不能复用 stronger 的文字说「信号无效更强」。
+    assert "信号无效" not in out["text"]
+    assert "无法判断" in out["text"]
+
+
+# ---------------------------------------------------------------- B4 缺失检查项
+def test_b4_missing_robustness_evidence_scores_zero():
+    """没报告的检查项不能算通过：缺证据就是 0 分。"""
+    r = _result(excess_ann=-0.5)
+    mt = methodology.multiple_testing_for_results([r])
+    full = methodology.credibility(
+        r,
+        mt,
+        {
+            "fragile_params": [],
+            "base": -0.5,
+            "rows": [{"param": "base", "metric": -0.5}, {"param": "x", "metric": -0.4}],
+            "time": {"years": [{"year": "2024", "return": -0.2}]},
+            "starts": {"rows": [{"start": "2024-07-31", "metric": -0.5}]},
+        },
+        {"percentile": 0.1},
+        {"survives": False, "death": None},
+    )
+    partial = methodology.credibility(r, mt, {"fragile_params": []}, None, None)
+    assert full["components"]["robustness"]["score"] == 3
+    assert partial["components"]["robustness"]["score"] == 0
+    assert partial["score"] < full["score"]
