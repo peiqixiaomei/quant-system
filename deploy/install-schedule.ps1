@@ -5,6 +5,11 @@ param(
     [ValidateSet("install", "uninstall", "show")]
     [string]$Action = "install",
     [string]$Time = "",
+    [string]$CanonicalDb = "",
+    [string]$BusinessDb = "",
+    [string]$RunDir = "",
+    [string]$LogDir = "",
+    [string]$BackupRoot = "",
     [switch]$BackupOnly,
     [switch]$DryRun
 )
@@ -18,6 +23,9 @@ $backupTask = "QuantSystem-Backup"
 $powershell = Get-PowerShellExe
 $repo = Get-RepoRoot
 $logDir = Get-LogDir
+if (-not $CanonicalDb) { $CanonicalDb = Get-CanonicalDb }
+if (-not $BusinessDb) { $BusinessDb = Get-BusinessDb }
+if (-not $BackupRoot) { $BackupRoot = Get-BackupRoot }
 
 if (-not $Time) {
     $Time = Get-ConfigValue "QUANT_CLOSE_TIME" "15:30"
@@ -33,7 +41,11 @@ function New-TaskAction {
     param([string]$Script, [string[]]$Arguments = @())
     $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$Script`""
     foreach ($arg in $Arguments) {
-        $argLine += " $arg"
+        if ($arg -match '[\s"]') {
+            $argLine += ' "' + $arg.Replace('"', '""') + '"'
+        } else {
+            $argLine += " $arg"
+        }
     }
     return New-ScheduledTaskAction -Execute $powershell -Argument $argLine -WorkingDirectory $repo
 }
@@ -87,8 +99,12 @@ if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
 
 $closeScript = Join-Path $PSScriptRoot "close-pipeline.ps1"
 $backupScript = Join-Path $PSScriptRoot "backup.ps1"
-$closeArgs = @()
+$commonArgs = @("-CanonicalDb", $CanonicalDb)
+if ($RunDir) { $commonArgs += @("-RunDir", $RunDir) }
+if ($LogDir) { $commonArgs += @("-LogDir", $LogDir) }
+$closeArgs = @($commonArgs)
 if ($DryRun) { $closeArgs += "-DryRun" }
+$backupArgs = @($commonArgs) + @("-BusinessDb", $BusinessDb, "-BackupRoot", $BackupRoot)
 $actions = @()
 $triggers = @()
 $names = @()
@@ -100,7 +116,7 @@ if (-not $BackupOnly) {
 }
 $backupTime = Get-ConfigValue "QUANT_BACKUP_TIME" "16:00"
 $backupAt = [datetime]::ParseExact($backupTime, "HH:mm", $null)
-$actions += New-TaskAction -Script $backupScript
+$actions += New-TaskAction -Script $backupScript -Arguments $backupArgs
 $triggers += New-ScheduledTaskTrigger -Daily -At $backupAt
 $names += $backupTask
 
@@ -108,11 +124,17 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnB
     -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
     -MultipleInstances Queue
 
-for ($i = 0; $i -lt $names.Count; $i++) {
-    Register-ScheduledTask -TaskName $names[$i] -TaskPath $taskFolder `
-        -Action $actions[$i] -Trigger $triggers[$i] -Settings $settings `
-        -Description "quant-system local deployment task" -Force | Out-Null
-    Write-Host "installed $($names[$i])"
+try {
+    for ($i = 0; $i -lt $names.Count; $i++) {
+        Register-ScheduledTask -TaskName $names[$i] -TaskPath $taskFolder `
+            -Action $actions[$i] -Trigger $triggers[$i] -Settings $settings `
+            -Description "quant-system local deployment task" -Force | Out-Null
+        Write-Host "installed $($names[$i])"
+    }
+} catch {
+    Write-Host "failed to register scheduled task: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }
 Write-Host "close task runs weekdays at $Time (Asia/Shanghai); backup daily at $backupTime"
+Write-Host "canonical=$CanonicalDb business=$BusinessDb backup_root=$BackupRoot"
 exit 0

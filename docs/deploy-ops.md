@@ -36,6 +36,8 @@
 | 后端临时 DuckDB | `<repo>/.run/backend.duckdb` | `QUANT_DB` |
 
 后端不直接写 canonical 库：`QUANT_SOURCE_DB` 只读 attach，业务库单独由 `QUANT_BUSINESS_DB` 管理。
+收盘采集任务例外：非 `-DryRun` 的 `close-pipeline.ps1` 会通过既有 `data.pipeline.run` 写 canonical，
+这是采集链路的正常设计；逐脚本口径见下文「脚本与 canonical 访问」。
 
 ## 前置条件
 
@@ -43,7 +45,8 @@
 - Python 3.11+，仓库根目录已有可用依赖；若没有 `.venv`，先 `python -m venv .venv` 并
   `pip install -e ".[dev]"`。脚本优先使用 `<repo>/.venv/Scripts/python.exe`，也可用 `PYTHON` 覆盖。
 - Node.js 与 npm；首次启动会执行 `npm ci`，之后执行 `npm run build`。
-- canonical 库默认 `C:/Users/qiaozhilaoge/orca/quant-data/quant.db`，脚本只读访问。
+- canonical 库默认 `C:/Users/qiaozhilaoge/orca/quant-data/quant.db`；除收盘采集按设计写入外，
+  其余部署脚本只读访问。
 - 备份磁盘至少预留 2GB；默认备份根目录必须可写。
 - 安装计划任务需要当前用户具备 Task Scheduler 权限，且 `Register-ScheduledTask` 可用。
 
@@ -75,7 +78,7 @@
 ## 启动 / 停止 / 状态
 
 ```powershell
-# 一键启动（构建前端 + 后端 + watchdog）
+# 一键启动（构建前端 + 后端 + watchdog，并安装/刷新收盘与备份计划任务）
 .\deploy\start.ps1
 
 # 跳过前端构建（已有 web/dist 时）
@@ -84,19 +87,34 @@
 # 不启动 watchdog，只起服务和前端
 .\deploy\start.ps1 -SkipWatchdog
 
-# 启动并安装计划任务
+# 显式跳过计划任务安装（只起进程）
+.\deploy\start.ps1 -NoSchedule
+
+# 兼容旧用法：计划任务现在默认安装，-InstallSchedule 等价于默认行为
 .\deploy\start.ps1 -InstallSchedule
 
 # 查看状态（含 /health、PID、端口、日志、下次任务时间）
 .\deploy\status.ps1
 .\deploy\status.ps1 -Json
 
-# 优雅停止（写 stop 标记让前端/后端退出，再确认 watchdog 退出；默认等 20s，超时强杀进程树）
+# 优雅停止（默认同时卸载 QuantSystem 计划任务）
 .\deploy\stop.ps1
+
+# 保留计划任务，便于 stop/start 循环后调度继续生效
+.\deploy\stop.ps1 -KeepSchedule
 ```
 
 启动是幂等的：PID 存活且命令行匹配时只报告 `already running`，不会启动第二份。
 如果端口被非本部署进程占用，`start.ps1` 返回退出码 3，不杀外部进程。
+计划任务安装失败时 `start.ps1` 返回退出码 2；已启动的服务不会被回滚，错误写入 `start.log`。
+`-NoSchedule` 与 `-InstallSchedule` 互斥，同时传入返回 2。
+
+计划任务不继承当前 shell 的环境变量覆盖（如 `QUANT_BUSINESS_DB`、`QUANT_CLOSE_*`）。
+`install-schedule.ps1` 会把 `-CanonicalDb` / `-BusinessDb` / `-RunDir` / `-LogDir` /
+`-BackupRoot` 固化进任务 action；如需覆盖其他 `QUANT_*`（如 `QUANT_CLOSE_DATASETS`），
+应设置用户级环境变量，或按需扩展任务参数后重装任务。
+`start.ps1` 安装任务时会把当前生效的 canonical/business/run/log/backup 路径写入 action，
+避免调度时丢失 shell 覆盖。
 
 前端静态服务器是 `deploy/lib/serve.py`，只用标准库：`/api/*` 反向代理到后端，
 其余路径优先返回实际文件，找不到时回退 `web/dist/index.html`，支持 Vue Router history 模式。
@@ -112,6 +130,7 @@
 
 ```powershell
 .\deploy\install-schedule.ps1 -Action install -Time 15:30
+.\deploy\install-schedule.ps1 -Action install -CanonicalDb C:\...\quant.db -BusinessDb C:\...\paper.db
 .\deploy\install-schedule.ps1 -Action show
 .\deploy\install-schedule.ps1 -Action uninstall
 
@@ -127,6 +146,17 @@
 
 Windows 任务计划程序的 `Weekly` 触发器本身不识别交易所节假日；非交易日采集 CLI 会返回
 `not_trading_day`，任务按安全方式跳过。需要严格交易日判断时，应在计划任务前增加交易日历检查。
+
+### 脚本与 canonical 访问
+
+| 脚本 | canonical 访问 | 说明 |
+| --- | --- | --- |
+| `start.ps1` / `watchdog.ps1` / `status.ps1` / `stop.ps1` | 不写 | 只读 attach（`QUANT_SOURCE_DB`）或只读探测；启动/守护/状态/停止不改数据 |
+| `backup.ps1` / `restore-drill.ps1` / `db-check.ps1` | 只读 | 在线备份、临时恢复演练、完整性/行数校验；均不写 canonical |
+| `restore.ps1` | 会覆盖目标库 | 需停服并显式 `-Force`；默认拒绝覆盖，不主动写 canonical 除非显式恢复 |
+| `close-pipeline.ps1` | `-DryRun` 不写；非 DryRun 写 | 非 DryRun 通过现有 `data.pipeline.run` 写 canonical，属于收盘采集的正常设计 |
+
+部署脚本本身不做业务数据 `UPDATE/INSERT/DELETE`；唯一例外是收盘采集链路按设计写入行情。
 
 ## 健康检查与进程守护
 
@@ -147,7 +177,7 @@ Windows 任务计划程序的 `Weekly` 触发器本身不识别交易所节假�
 | --- | --- | --- |
 | `start.ps1` | 0 | 全部组件已运行（含幂等场景） |
 | | 1 | 构建/启动/健康检查失败 |
-| | 2 | 配置错误或前置条件缺失 |
+| | 2 | 配置错误、前置条件缺失或计划任务安装失败 |
 | | 3 | 端口被外部进程占用 |
 | `stop.ps1` | 0 | 全部组件已停止 |
 | | 1 | 有进程无法停止 |
@@ -266,7 +296,8 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 | `start.log` / `stop.log` | 启动/停止脚本 | 10MB | 14 天 |
 
 调整：设置 `QUANT_LOG_MAX_BYTES` 与 `QUANT_LOG_RETENTION_DAYS`，或运行
-`.\deploy\logs.ps1` 主动检查并清理轮转文件。PowerShell 轮转文件名形如
+`.\deploy\logs.ps1` 主动轮转超限日志、清理过期轮转文件，并逐项打印
+`rotated ...` / `removed ...` / `checked ...` 结果。PowerShell 轮转文件名形如
 `watchdog.log.20261206-011500` 或 `watchdog-events.jsonl.20261206-011500`；
 后端 Python handler 使用 `backend.log.1` 等编号文件。
 
@@ -287,4 +318,5 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 - 服务默认只监听 `127.0.0.1`；如改为 `0.0.0.0`，必须自行加防火墙/反向代理认证。
 - 备份包含行情/业务数据，应放在受控目录并限制 ACL；不要把备份提交到 git。
 - 正式恢复前必须停服，确认目标路径，并保留安全副本；默认拒绝无 `-Force` 的覆盖。
-- canonical 库只读：部署脚本不会对它执行 `UPDATE/INSERT/DELETE`。
+- 除收盘采集外，部署脚本不对 canonical 执行 `UPDATE/INSERT/DELETE`；`close-pipeline.ps1`
+  的非 DryRun 写入是采集链路设计，详见「脚本与 canonical 访问」。
