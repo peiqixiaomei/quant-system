@@ -2,10 +2,11 @@
 
 PR: https://github.com/peiqixiaomei/quant-system/pull/17
 Branch: `feat/backend-api-gaps`
-Commits（rebase 到 master `29cdd83` 后）：`74c4e7a`（实现/契约/迁移/测试）、
-`1bdd7fb`（DDL/数据字典同步）、`736ae6e`（/pnl 按估值日重放 + FIFO 口径返工）、
-`bdbb28b`（契约并入 v0.7.0）、`73efc1a`（data-dictionary 统一 v0.7，当前 head）。
-CI: `test (3.11)` pass、`test (3.12)` pass；本地 `pytest` 757 passed；PR MERGEABLE。
+Commits（rebase 到 master `b1173c7` 后）：`ba276cf`（实现/契约/迁移/测试）、
+`f7e698f`（DDL/数据字典同步）、`ad3a389`（/pnl 按估值日重放 + FIFO 口径返工）、
+`125cb0a`（契约并入 v0.8.0）、`ba8b106`（data-dictionary 日期拆分记 v0.8）、
+`d5272d1`（报告与后续口径，见 PR head）。
+CI: 见 PR checks；本地 `pytest` 802 passed（master `b1173c7` 基线 772）；ruff 通过。
 
 ## 1. GET /paper/accounts/{id}/pnl
 改动：`backend/app/main.py`、`backend/app/business.py`、`backend/app/db.py`、`paper/ledger.py`（仅日期相关）、`tests/backend/test_paper_api.py`。
@@ -142,21 +143,11 @@ FIFO：卖出 100 股来自 10 元批次，成本 1005.01
 | GET /paper/accounts/{id}/orders | `PaperAccountDetail`（account/orders/trades/positions）；`PaperOrder` 用 order_date/fill_date | `business.account_orders()` 同字段 | 已对齐 |
 | GET /paper/accounts/{id}/pnl | `PaperPnl`（12 字段）+ `PaperPnlPosition`（6 字段） | `business.account_pnl()` 同字段 | 新增并对齐 |
 
-版本：v0.5 为分支内草稿，rebase 到 master（v0.6 已含 `/reports`）后并入并发布为
-`info.version: 0.7.0`。CHANGELOG 保留 master 全史（v0.7 摘要 + v0.6 原样 + 一份 v0.5
-实体段 + v0.4 及更早），记录新增路由、`seed_rows`、分页参数、`total/limit/offset`、
-`PaperPnl`、`LatestTradeDate`、`PaperOrder` 日期语义变更与版本号。
-
-rebase 冲突解决清单：
-- `contracts/openapi.yaml`：info 取 0.7.0 + v0.6/v0.7 合并说明；paths 取并集
-  （`/reports`、`/reports/{date}` + `/paper/accounts/{id}/pnl`）；schemas 取并集
-  （`Report*` + 返工后的 `PaperPnl*`）。
-- `contracts/CHANGELOG.md`：保留 master 全史；删掉「v0.5 由 B5 占用」占位，换成一份
-  v0.5 实体段；顶部加 v0.7 摘要；v0.6 段不动。
-- `backend/app/main.py`：自动合并，`/reports` 与 `/paper/accounts/{id}/pnl` 两边都保留。
-- `contracts/db-schema.sql` / `contracts/data-dictionary.md`：以 master 现状为底，
-  接上 v0.5 的 `paper_order` DDL 与 G13（统一记为 v0.7）。
-- 无语义冲突：master 的 `/reports` 与本次分页、`/pnl` 逻辑互不依赖。
+版本：v0.5 为分支内草稿；rebase 到 master 时 0.7.0 已被 #24 组合风控发布，按
+「已发布版本号不追加路由」接续为 **`info.version: 0.8.0`**。CHANGELOG 保留 master
+全史（v0.7 风控、v0.6 报告、一份 v0.5 实体段、v0.4 及更早），顶部加 v0.8 摘要，
+记录新增路由、`seed_rows`、分页参数、`total/limit/offset`、`PaperPnl`、
+`LatestTradeDate`、`PaperOrder` 日期语义变更与版本号。
 
 ## 5. paper_order 拆分 order_date / fill_date
 改动：`contracts/db-schema.sql`、`paper/migrations.py`、`paper/store.py`、`paper/ledger.py`、`paper/broker.py`、`paper/verify.py`、`tests/paper/test_migrations.py`、`tests/paper/conftest.py`、`tests/risk/test_gate.py`。
@@ -171,12 +162,25 @@ rebase 冲突解决清单：
 - `paper/**` 仅改日期相关：查询/写入字段、T+1 判定用 `fill_date`、FIFO 排序用 `fill_date`；未重构其他逻辑。
 
 ## 测试与 CI
-- rebase 前基线（分支起点 master `d7f910a`）：`642 passed`。
-- rebase 目标 master `29cdd83`（含 #18~#25）：rebase 后全仓 `757 passed, 1 warning`
-  （`pytest -o addopts='' -q`，无失败；warning 为既有 Starlette/httpx 弃用提示），
-  高于架构指挥给的 730 基线。
+- 基线：master `b1173c7`（含 #18~#26，含 #24 组合风控）全仓 `772 passed`（自行复跑确认）。
+- 本 PR rebase 后：全仓 `802 passed, 1 warning`（`pytest -o addopts='' -q`，无失败；
+  warning 为既有 Starlette/httpx 弃用提示），比基线 +30。
 - `ruff check .`：All checks passed。
-- PR #17：head `73efc1a`，`test (3.11)` pass、`test (3.12)` pass，MERGEABLE。
+- PR #17：`test (3.11)` / `test (3.12)` 见 PR checks。
+
+冲突解决清单（第二次 rebase 到 `b1173c7`）：
+- `contracts/openapi.yaml`：`info.version` 取 master 的 0.7.0 后升 **0.8.0**；description 保留
+  master 的 v0.6/v0.7 段，追加 v0.8 段；paths/schemas 取并集（`/risk/*` + `Risk*` 与
+  `/pnl`、`/market/latest-trade-date`、分页、`PaperPnl*`、`LatestTradeDate`）。
+- `contracts/CHANGELOG.md`：保留 master 全史（v0.7 风控、v0.6 报告、v0.4 及更早）；
+  顶部加 v0.8 摘要；`## v0.5` 占位换成一份真实实体段（无重复）。
+- `backend/app/main.py`：保留 master 的 `risk_api` import/router，`app.version` 写 0.8.0，
+  `/reports`、`/risk/*` 与 `/pnl` 等路由并存。
+- `paper/broker.py`：保留 master 的风控前置与 `SettleResult` 扩展字段，只保留本 PR 的
+  `_fill_dict` 用 `fill_date`、`Order(signal_date=row["order_date"])`。
+- `contracts/db-schema.sql` / `contracts/data-dictionary.md`：以 master 为底，补
+  `paper_order` 的 `order_date`/`fill_date` DDL 与迁移规则；文件头与 G13 记 **v0.8**。
+- 无语义冲突：#24 的 `/risk` 与本次分页/`/pnl` 互不依赖。
 
 ## 剩余
 无代码阻塞项；PR 等待 owner 决定合并。

@@ -1,7 +1,7 @@
 -- DB schema v0.4（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
 -- 约定：所有时间用 DATE/TIMESTAMP；as_of 用于防未来函数。
 --
--- v0.5 变更（paper_order 日期拆分）：
+-- v0.8 并入 v0.5 草稿（paper_order 日期拆分）：
 --   * paper_order 用 order_date 保存决策日、fill_date 保存成交日，不再用
 --     trade_date 一列两义。price/qty 仍按 pending=委托值、filled=成交值使用。
 --   * 旧库由 paper.migrations.migrate_order_dates 迁移：filled 行 fill_date=原
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS paper_order (
   qty INTEGER, price REAL, status TEXT, order_date DATE, fill_date DATE,
   created_at TIMESTAMP
 );
--- 见文件头 v0.5 说明：order_date 是决策日，fill_date 是成交日；pending 时
+-- 见文件头 v0.8 说明：order_date 是决策日，fill_date 是成交日；pending 时
 -- fill_date 为 NULL，filled 后 qty/price 改写为实际成交值。
 CREATE TABLE IF NOT EXISTS paper_position (
   account_id TEXT, code TEXT, qty INTEGER, avg_cost REAL,
