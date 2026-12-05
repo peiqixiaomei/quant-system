@@ -16,11 +16,13 @@ from . import (
     limit,
     ohlc,
     pct_consistency,
+    pool_coverage,
     price_volume,
 )
 
-# 注册顺序即报告顺序
+# 注册顺序即报告顺序（覆盖率放最前，最该被一句话看到）
 CHECKS = [
+    pool_coverage,
     breadth,
     pct_consistency,
     limit,

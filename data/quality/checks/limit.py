@@ -4,9 +4,13 @@
 1. **标记与价格不一致**（ERROR）：按契约口径（板别阈值 + 收盘=理论涨跌停价 + 收盘即
    当日最高/最低）重算 is_limit_up/down，与库内标记不符。
 2. **涨跌幅越过板别上限**（ERROR/WARN）：|pct_chg| 超过所在板别阈值（主板 10%、
-   ST 主板 5%、创业板/科创板 20%、北交所 30%）加容差。排除每只股票的首条记录
-   （上市首日无涨跌停限制）。非 ST 记 ERROR，ST 记 WARN（退市整理期按 10% 限价，
-   标记仍为 ST，需人工确认，不能直接判为脏数据）。
+   ST 主板 5%、创业板/科创板 20%、北交所 30%）加容差。排除每只股票的前 5 个
+   交易日（注册制新股无涨跌停限制）。非 ST 记 ERROR，ST 记 WARN。
+
+   ST 越界**绝不放宽 5% 阈值**。退市整理期按 10% 限价属正常，但只有被
+   ``--delist-period-file`` 明确声明为退市整理期的 ``(code, trade_date)`` 才降
+   INFO（kind ``pct_beyond_st_band_delist_period``）；不在声明区间内的仍为 WARN。
+   未提供清单时行为不变，全部 WARN，并在消息里分别给出「降级 0 行 / 仍 WARN M 行」。
 3. **涨停但涨幅远小于阈值**（WARN）：标记为涨停/跌停，但实际涨幅比理论限价低
    1 个百分点以上。
 
@@ -19,7 +23,10 @@
 """
 from __future__ import annotations
 
+import csv
+import json
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 
 from .base import CheckResult, Context, Finding, not_suspended_sql, table_exists
 
@@ -80,6 +87,58 @@ def _days_between(start: str, end: str) -> int | None:
         return None
 
 
+def load_delist_periods(path: str | Path) -> dict[str, list[tuple[str, str]]]:
+    """读取退市整理期区间清单（只读本地 JSON/CSV，不联网）。
+
+    格式：每行 ``code,start_date,end_date``（含首尾）。JSON 可为对象数组
+    ``[{"code":..., "start_date":..., "end_date":...}]`` 或 CSV 文本。
+    返回 ``{规范化 code: [(start, end), ...]}``。读不到或格式错误返回空字典，
+    此时所有 ST 越界行保持 WARN（绝不放宽阈值）。
+    """
+    from data.collectors.schema import normalize_code
+
+    p = Path(path)
+    if not p.exists():
+        return {}
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    records: list[dict] = []
+    stripped = text.lstrip()
+    if stripped.startswith("[") or stripped.startswith("{"):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return {}
+        if isinstance(data, dict):
+            data = data.get("periods") or data.get("rows") or []
+        if isinstance(data, list):
+            records = [d for d in data if isinstance(d, dict)]
+    else:
+        reader = csv.DictReader(text.splitlines())
+        records = [dict(r) for r in reader]
+
+    out: dict[str, list[tuple[str, str]]] = {}
+    for rec in records:
+        code = normalize_code(rec.get("code"))
+        start = str(rec.get("start_date") or "").strip()[:10]
+        end = str(rec.get("end_date") or "").strip()[:10]
+        if not code or not start or not end:
+            continue
+        out.setdefault(code, []).append((start, end))
+    return out
+
+
+def _in_delist_period(code: str, trade_date: str,
+                      periods: dict[str, list[tuple[str, str]]]) -> bool:
+    """(code, trade_date) 是否落在声明区间内，区间含首尾。"""
+    for start, end in periods.get(code, ()):
+        if start <= trade_date <= end:
+            return True
+    return False
+
+
 def _impact(rows) -> dict:
     return {"rows": len(rows), "codes": len({r["code"] for r in rows}),
             "days": len({r["trade_date"] for r in rows})}
@@ -107,7 +166,9 @@ def run(con, ctx: Context) -> CheckResult:
         f"{seq_expr} AS seq FROM stock_daily{where}{extra}{_BASE} AND {_CANDIDATE}", args
     ).fetchall()
 
+    periods = load_delist_periods(ctx.delist_period_file) if ctx.delist_period_file else {}
     mismatch, beyond_nonst, beyond_st, suspicious, resumed = [], [], [], [], []
+    delist_ok = []
     for r in rows:
         code = r["code"]
         pre = float(r["pre_close"])
@@ -135,8 +196,14 @@ def run(con, ctx: Context) -> CheckResult:
                 if gap_days is not None and gap_days > 10:
                     # 长期停牌后复牌首日：涨跌幅不受板别限制，属真实行情
                     resumed.append(enriched)
+                elif is_st:
+                    # ST 越界：仅当 (code, trade_date) 被声明为退市整理期才降 INFO
+                    if _in_delist_period(code, r["trade_date"], periods):
+                        delist_ok.append(enriched)
+                    else:
+                        beyond_st.append(enriched)
                 else:
-                    (beyond_st if is_st else beyond_nonst).append(enriched)
+                    beyond_nonst.append(enriched)
         # 低价股一个 tick 就占好几个百分点，容差同样随 tick 放宽
         sus_tol = _tol(pre)
         if bool(r["is_limit_up"]) and pct < up_pct - sus_tol:
@@ -147,9 +214,12 @@ def run(con, ctx: Context) -> CheckResult:
     res.metrics = {
         "candidate_rows": len(rows),
         "flag_mismatch_rows": len(mismatch),
-        "beyond_band_rows": len(beyond_nonst) + len(beyond_st),
+        "beyond_band_rows": len(beyond_nonst) + len(beyond_st) + len(delist_ok),
         "beyond_band_nonst_rows": len(beyond_nonst),
         "beyond_band_st_rows": len(beyond_st),
+        "beyond_band_st_delist_period_rows": len(delist_ok),
+        "delist_period_file_provided": ctx.delist_period_file is not None,
+        "delist_period_entries": sum(len(v) for v in periods.values()),
         "resume_after_suspension_rows": len(resumed),
         "suspicious_rows": len(suspicious),
     }
@@ -172,15 +242,35 @@ def run(con, ctx: Context) -> CheckResult:
             note=("样本多为长期停牌后复牌（pre_close 仍为停牌前收盘）或退市整理期首日，"
                   "库内 pre_close 未按复牌基准更新；回测若用 close/pre_close 会得到假涨跌幅"),
         ))
+    if delist_ok:
+        res.add(Finding(
+            check_id=res.id, kind="pct_beyond_st_band_delist_period", severity="INFO",
+            entity="st",
+            message=(f"{len(delist_ok)} 行 ST 股票涨跌幅越过 5% 上限，"
+                     "但已按 --delist-period-file 声明为退市整理期（10% 限价属正常）"),
+            impact=_impact(delist_ok),
+            samples=[dict(r) for r in delist_ok[: ctx.samples]],
+            note="已按 --delist-period-file 声明为退市整理期，10% 限价属正常",
+        ))
     if beyond_st:
+        n_declared = len(delist_ok)
+        if periods:
+            tail = (f"命中退市整理期降级 {n_declared} 行，"
+                    f"仍为 WARN 的 {len(beyond_st)} 行不在任何声明区间内")
+        elif ctx.delist_period_file:
+            tail = (f"命中退市整理期降级 0 行、仍为 WARN 的 {len(beyond_st)} 行；"
+                    f"已提供 --delist-period-file 但未解析出有效区间，故这些行无法确认")
+        else:
+            tail = (f"命中退市整理期降级 0 行、仍为 WARN 的 {len(beyond_st)} 行；"
+                    "未提供退市整理期清单，故这些行无法确认")
         res.add(Finding(
             check_id=res.id, kind="pct_beyond_st_band", severity="WARN",
             entity="st",
-            message=(f"{len(beyond_st)} 行 ST 股票涨跌幅越过 5% 上限"
-                     "（可能是退市整理期 10% 限价，需人工确认）"),
+            message=(f"{len(beyond_st)} 行 ST 股票涨跌幅越过 5% 上限（{tail}）"),
             impact=_impact(beyond_st),
             samples=[dict(r) for r in beyond_st[: ctx.samples]],
-            note="退市整理期按 10% 限价，is_st 标记仍为 1，不能直接判为脏数据",
+            note=("退市整理期按 10% 限价，is_st 标记仍为 1，不能直接判为脏数据；"
+                  "如需确认请用 --delist-period-file 声明区间，阈值不放宽"),
         ))
     if resumed:
         res.add(Finding(

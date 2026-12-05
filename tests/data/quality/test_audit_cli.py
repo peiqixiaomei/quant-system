@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from data.quality.audit import (
+    conclusion,
     diff_reports,
     load_previous,
     main,
@@ -116,3 +117,62 @@ def test_diff_baseline_note():
     diff = diff_reports({"checks": []}, None)
     assert diff["baseline"] is None
     assert "基线" in render_diff(diff)
+
+
+# ---------------------------------------------------------------- 结论行带覆盖率
+def _pool(con, codes, covered_codes):
+    for code in codes:
+        con.execute(
+            "INSERT INTO stock_meta(code,name,is_st,board,as_of) VALUES(?,?,?,?,?)",
+            (code, code, 0, None, "2026-12-04 16:00:00"))
+    insert_rows(con, [stock_row(code=c) for c in covered_codes])
+
+
+def _audit_with(con, db_path):
+    con.commit()
+    con.close()
+    return run_audit(db_path, Context())
+
+
+def test_conclusion_full_coverage_ok(db_path):
+    from tests.data.quality.conftest import make_con
+    con = make_con(db_path.parent)
+    codes = ["600000.SH", "000001.SZ"]
+    _pool(con, codes, codes)
+    result = _audit_with(con, db_path)
+    line = conclusion(result)
+    assert "可进入回测" in line
+    assert "2/2" in line and "100.0%" in line
+    assert "结论：" + line in render_markdown(result)
+
+
+def test_conclusion_partial_coverage_mentions_numbers(db_path):
+    from tests.data.quality.conftest import make_con
+    con = make_con(db_path.parent)
+    _pool(con, ["600000.SH", "600001.SH", "000001.SZ", "300001.SZ"],
+          ["600000.SH", "000001.SZ"])
+    result = _audit_with(con, db_path)
+    line = conclusion(result)
+    assert "无一致性 ERROR" in line
+    assert "2/4" in line and "50.0%" in line
+    assert "只对已覆盖样本成立" in line and "复跑" in line
+    assert "可进入回测" not in line
+    md = render_markdown(result)
+    assert "2/4" in md and "50.0%" in md
+    assert "- 覆盖率：" in md
+
+
+def test_conclusion_with_error_mentions_numbers(db_path):
+    from tests.data.quality.conftest import make_con
+    con = make_con(db_path.parent)
+    _pool(con, ["600000.SH", "000001.SZ", "300001.SZ"], ["600000.SH"])
+    con.execute(
+        "INSERT INTO stock_daily(code,trade_date,open,high,low,close,pre_close,"
+        "volume,amount,pct_chg,adj_factor,is_st,as_of) VALUES"
+        "('000001.SZ','2026-12-04',10,10.5,9.9,10.0,9.8,1000,10000,8.0,1.0,0,"
+        "'2026-12-04 16:00:00')")
+    result = _audit_with(con, db_path)
+    line = conclusion(result)
+    assert "ERROR" in line and "不建议直接用于回测" in line
+    # 覆盖按 stock_daily 出现的 code 计：000001.SZ 虽有脏行也算覆盖
+    assert "2/3" in line and "66.7%" in line

@@ -27,27 +27,48 @@ python -m data.quality.audit --db ... --start 2024-01-01 --end 2026-12-04 --samp
 
 # 提供退市清单（可选；不提供则输出 INFO）
 python -m data.quality.audit --db ... --delisted-db <db> --delisted-table stock_basic
+
+# 提供退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date，含首尾）
+python -m data.quality.audit --db ... --delist-period-file periods.csv
 ```
 
 退出码：存在 ERROR 返回 1，否则 0。`--json` 时 stdout 只输出 JSON。
 
-## 3. 检查项（11 项）
+## 3. 检查项（12 项）
 
 | # | id | 级别 | 说明 |
 | --- | --- | --- | --- |
-| 1 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
-| 2 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
-| 3 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌） |
-| 4 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
-| 5 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
-| 6 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
-| 7 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
-| 8 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
-| 9 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
-| 10 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
-| 11 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
+| 1 | `pool_coverage` | INFO/WARN | stock_meta 股票池 vs stock_daily 已覆盖 code；按交易所/板块拆分，给未覆盖样本 |
+| 2 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
+| 3 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
+| 4 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌 / 退市整理期） |
+| 5 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
+| 6 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
+| 7 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
+| 8 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
+| 9 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
+| 10 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
+| 11 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
+| 12 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
 
 每个问题都带 `impact`（rows/codes/days）与 `samples`（前 N 条原始行）。**没有样本的问题不上报**。
+
+### 3.1 结论行必须带覆盖率
+
+读者只看结论行，所以覆盖率数字写进同一句：
+
+- 有 ERROR → `存在 N 个 ERROR，不建议直接用于回测；当前股票池覆盖 x/y（z%）。`
+- 无 ERROR 但覆盖不足 → `无一致性 ERROR，但股票池仅覆盖 x/y（z%），本结论只对已覆盖样本成立，回填完成后必须复跑。`
+- 无 ERROR 且覆盖 100% → `可进入回测（无 ERROR，股票池覆盖 x/y）。`
+
+数字动态取自 `pool_coverage` 的 metrics，不写死。
+
+### 3.2 退市整理期：作已知条件，不放宽阈值
+
+ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整理期区间后，
+只有 `(code, trade_date)` 落在区间内（含首尾）的行降 INFO
+（`pct_beyond_st_band_delist_period`）；不在区间内的仍为 WARN。
+未提供清单时行为不变、全部 WARN，报告里分别给出「命中降级 N 行 / 仍 WARN M 行」。
 
 ## 4. 停牌行口径
 
@@ -80,22 +101,31 @@ python -m data.quality.audit --db ... --delisted-db <db> --delisted-table stock_
 每次快照存 JSON，`--diff previous`（默认）按 `fingerprint = check_id|kind|entity` 对比上一次：
 `added` / `resolved` / `persisting`，写 `.diff.md`。不建库表，历史即 `reports/` 下的 JSON 文件。
 
-## 8. 真实库巡检结果（2026-12-05）
+## 8. 真实库巡检结果（2026-12-05 22:25，回填进行中）
 
-`ERROR 0 / WARN 3 / INFO 2`（`reports/audit_20261205_220622.*`）：
+`ERROR 0 / WARN 3 / INFO 3`（`reports/audit_20261205_222516.*`）：
+
+**结论行原文**：
+
+> 无一致性 ERROR，但股票池仅覆盖 1014/5327（19.0%），本结论只对已覆盖样本成立，回填完成后必须复跑。
+
+**pool_coverage 指标**：池 5327 只、覆盖 1014、缺 4313、覆盖率 19.0%；
+按交易所 SH 2363→5（0.2%）、SZ 2964→1009（34.0%）；
+按板块 主板 3279→1011（30.8%）、创业板 1428→2（0.1%）、科创板 620→1（0.2%）。
 
 | 级别 | 检查/类型 | 影响面 | 结论 |
 | --- | --- | --- | --- |
-| WARN | `limit_flags/pct_beyond_st_band` | 305 行 / 42 只 / 91 天 | 退市整理期按 10% 限价，需人工确认 |
-| INFO | `limit_flags/resume_after_suspension` | 7 行 / 7 只 / 6 天 | 长期停牌复牌首日，属真实行情 |
+| INFO | `pool_coverage/pool_uncovered` | 4313/5327 未覆盖 | 回填未完成，降级 INFO，数字必须报出 |
+| WARN | `limit_flags/pct_beyond_st_band` | 307 行 | 命中退市整理期降级 0 行、仍 WARN 307 行；未提供清单，无法确认 |
+| INFO | `limit_flags/resume_after_suspension` | 8 行 | 长期停牌复牌首日，属真实行情 |
 | WARN | `adj_factor/adj_missing` | 4 行 / 3 只 | 无法还原不复权价 |
 | WARN | `adj_factor/adj_jump` | 2 处 / 2 只 | 需人工确认是否对应除权 |
 | INFO | `delisted_coverage/delisted_list_unavailable` | — | 退市清单不可得，待回填后可查 |
 
-**无发现的检查项（如实报）**：breadth（1496 天全合规）、pct_chg 一致性（1,368,553 行 0 违规）、
-涨跌停标记与价格（0 处不符）、OHLC（0 违规）、amount/volume 量级（0 违规，4 行因缺 adj 跳过）、
-四值全等（4990 行全为一字板，0 可疑）、交易日历（参照 837 天，0 缺失、0 周末数据）、
-as_of（5 表 100% 覆盖、0 倒挂）、is_st（1,371,544 行 100% 填充、0 全 NULL、0 域错误、0 meta 矛盾）。
+**无发现的检查项（如实报）**：breadth（1496 天全合规）、pct_chg 一致性（1,422,626 行 0 违规）、
+涨跌停标记与价格（0 处不符）、OHLC（1,422,626 行 0 违规）、amount/volume 量级（0 违规，4 行因缺 adj 跳过）、
+四值全等（5179 行全为一字板，0 可疑）、交易日历（参照 837 天，0 缺失、0 周末数据）、
+as_of（5 表 100% 覆盖、0 倒挂）、is_st（100% 填充、0 全 NULL、0 域错误、0 meta 矛盾）。
 
 ## 9. 测试
 

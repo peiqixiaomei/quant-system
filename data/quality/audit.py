@@ -77,9 +77,40 @@ def run_audit(db: str | Path, ctx: Context | None = None) -> AuditResult:
 
 
 # ------------------------------------------------------------------ Markdown
+def _coverage(result: AuditResult) -> dict | None:
+    for c in result.checks:
+        if c.id == "pool_coverage" and c.metrics.get("pool_total"):
+            return c.metrics
+    return None
+
+
+def conclusion(result: AuditResult) -> str:
+    """结论必须同时反映一致性 ERROR 与股票池覆盖率，否则「可进入回测」是误导。"""
+    counts = result.counts
+    cov = _coverage(result)
+    total = (cov or {}).get("pool_total") or 0
+    covered = (cov or {}).get("covered") or 0
+    rate = (cov or {}).get("coverage_rate") or 0.0
+    coverage = f"{covered}/{total}（{rate * 100:.1f}%）"
+    if counts["ERROR"]:
+        return (f"存在 {counts['ERROR']} 个 ERROR，不建议直接用于回测"
+                + (f"；当前股票池覆盖 {coverage}。" if total else "。"))
+    if not total:
+        return "无一致性 ERROR，但股票池覆盖率不可得，结论仅限已覆盖样本。"
+    if covered >= total:
+        return f"可进入回测（无 ERROR，股票池覆盖 {coverage}）。"
+    return (f"无一致性 ERROR，但股票池仅覆盖 {coverage}，"
+            "本结论只对已覆盖样本成立，回填完成后必须复跑。")
+
+
 def render_markdown(result: AuditResult) -> str:
     counts = result.counts
     scope = result.scope
+    cov = _coverage(result)
+    coverage_line = ""
+    if cov:
+        coverage_line = (f"- 覆盖率：{cov['covered']}/{cov['pool_total']}"
+                         f"（{cov['coverage_rate'] * 100:.1f}%）")
     lines = [
         "# 数据质量巡检报告",
         "",
@@ -87,7 +118,8 @@ def render_markdown(result: AuditResult) -> str:
         f"- 数据库：`{result.db}`（只读 mode=ro，巡检全程未发起任何网络请求）",
         f"- 范围：{scope.get('start') or '最早'} ~ {scope.get('end') or '最新'}",
         f"- 分级：ERROR {counts['ERROR']} / WARN {counts['WARN']} / INFO {counts['INFO']}",
-        f"- 结论：{'可进入回测（无 ERROR）' if result.overall_ok else '存在 ERROR，不建议直接用于回测'}",
+        *([coverage_line] if coverage_line else []),
+        f"- 结论：{conclusion(result)}",
         "",
         "| # | 检查 | 状态 | 问题数 | 摘要 |",
         "| --- | --- | --- | ---: | --- |",
@@ -245,12 +277,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="与上一次快照对比（默认 previous）")
     ap.add_argument("--delisted-db", default=None, help="含退市清单的只读 SQLite")
     ap.add_argument("--delisted-table", default=None, help="退市清单表名")
+    ap.add_argument("--delist-period-file", default=None,
+                    help="退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date）")
     ap.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
     args = ap.parse_args(argv)
 
     ctx = Context(start=args.start, end=args.end, samples=args.samples,
                   partial=not args.no_partial,
-                  delisted_db=args.delisted_db, delisted_table=args.delisted_table)
+                  delisted_db=args.delisted_db, delisted_table=args.delisted_table,
+                  delist_period_file=args.delist_period_file)
     result = run_audit(args.db, ctx)
     payload = result.as_dict()
 
@@ -273,6 +308,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         counts = result.counts
         print(f"巡检完成：ERROR {counts['ERROR']} / WARN {counts['WARN']} / INFO {counts['INFO']}")
+        cov = _coverage(result)
+        if cov:
+            print(f"股票池覆盖：{cov['covered']}/{cov['pool_total']}"
+                  f"（{cov['coverage_rate'] * 100:.1f}%）")
+        print(f"结论：{conclusion(result)}")
         for c in result.checks:
             if c.skipped:
                 print(f"  - {c.id}: 跳过（{c.skipped}）")

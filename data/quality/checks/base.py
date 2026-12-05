@@ -94,6 +94,8 @@ class Context:
     # 可选的已退市清单来源（只读 SQLite，表内需有 outDate/out_date 列）
     delisted_db: str | None = None
     delisted_table: str | None = None
+    # 可选的退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date），只读本地文件
+    delist_period_file: str | None = None
 
     def where(self, date_col: str = "trade_date") -> tuple[str, tuple]:
         clauses, args = [], []

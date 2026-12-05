@@ -55,19 +55,90 @@ def test_pct_beyond_band_non_st_error(con):
     assert f.impact["rows"] == 1
 
 
-def test_st_beyond_band_downgraded_to_warn(con):
+def _st_beyond_rows(last_date="2026-12-01", code="000001.SZ"):
     rows = []
     for i in range(1, 7):
-        rows.append(stock_row(code="000001.SZ", trade_date=f"2026-11-{20 + i:02d}",
+        rows.append(stock_row(code=code, trade_date=f"2026-11-{20 + i:02d}",
                               pre_close=10.0, close=10.0, pct_chg=0.0,
                               open_=10.0, high=10.0, low=10.0, is_st=1))
-    rows.append(stock_row(code="000001.SZ", trade_date="2026-12-01", pre_close=10.0,
+    rows.append(stock_row(code=code, trade_date=last_date, pre_close=10.0,
                           close=10.9, open_=10.5, high=10.9, low=10.4,
                           pct_chg=9.0, is_st=1))
-    insert_rows(con, rows)
+    return rows
+
+
+def test_st_beyond_band_downgraded_to_warn(con):
+    insert_rows(con, _st_beyond_rows())
     res = limit.run(con, Context())
     f = next(f for f in res.findings if f.kind == "pct_beyond_st_band")
     assert f.severity == "WARN"
+
+
+def test_st_beyond_band_no_period_file_stays_warn(con):
+    """未提供 --delist-period-file：ST 越界全部 WARN，并给出两个分项数字。"""
+    insert_rows(con, _st_beyond_rows())
+    res = limit.run(con, Context())
+    assert res.metrics["delist_period_file_provided"] is False
+    assert res.metrics["beyond_band_st_rows"] == 1
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 0
+    assert not any(f.kind == "pct_beyond_st_band_delist_period" for f in res.findings)
+    f = next(f for f in res.findings if f.kind == "pct_beyond_st_band")
+    assert "命中退市整理期降级 0 行" in f.message
+    assert "无法确认" in f.message
+
+
+def test_st_beyond_band_in_delist_period_is_info(con, tmp_path):
+    """提供区间且命中 → INFO，kind 为 pct_beyond_st_band_delist_period。"""
+    insert_rows(con, _st_beyond_rows())
+    p = tmp_path / "periods.csv"
+    p.write_text("code,start_date,end_date\n000001.SZ,2026-11-30,2026-12-05\n",
+                 encoding="utf-8")
+    res = limit.run(con, Context(delist_period_file=str(p)))
+    assert not any(f.kind == "pct_beyond_st_band" for f in res.findings)
+    f = next(f for f in res.findings if f.kind == "pct_beyond_st_band_delist_period")
+    assert f.severity == "INFO"
+    assert "退市整理期" in f.note
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 1
+    assert res.metrics["beyond_band_st_rows"] == 0
+
+
+def test_st_beyond_band_outside_declared_period_stays_warn(con, tmp_path):
+    """提供区间但未命中 → 仍 WARN，一条不放。"""
+    insert_rows(con, _st_beyond_rows())
+    p = tmp_path / "periods.json"
+    p.write_text('[{"code":"000001.SZ","start_date":"2026-10-01",'
+                 '"end_date":"2026-10-31"}]', encoding="utf-8")
+    res = limit.run(con, Context(delist_period_file=str(p)))
+    f = next(f for f in res.findings if f.kind == "pct_beyond_st_band")
+    assert f.severity == "WARN"
+    assert res.metrics["beyond_band_st_rows"] == 1
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 0
+    assert "命中退市整理期降级 0 行" in f.message
+
+
+def test_delist_period_boundaries_inclusive(con, tmp_path):
+    """区间首尾日都命中（含首尾）。越界行 trade_date=2026-12-01。"""
+    insert_rows(con, _st_beyond_rows(last_date="2026-12-01"))
+    # 命中起始日
+    p1 = tmp_path / "p_start.csv"
+    p1.write_text("code,start_date,end_date\n000001.SZ,2026-12-01,2026-12-05\n",
+                  encoding="utf-8")
+    res = limit.run(con, Context(delist_period_file=str(p1)))
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 1
+    assert res.metrics["beyond_band_st_rows"] == 0
+    # 命中结束日
+    p2 = tmp_path / "p_end.csv"
+    p2.write_text("code,start_date,end_date\n000001.SZ,2026-11-01,2026-12-01\n",
+                  encoding="utf-8")
+    res = limit.run(con, Context(delist_period_file=str(p2)))
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 1
+    assert res.metrics["beyond_band_st_rows"] == 0
+    # 起始日次日才开始 → 未命中
+    p3 = tmp_path / "p_late.csv"
+    p3.write_text("code,start_date,end_date\n000001.SZ,2026-12-02,2026-12-05\n",
+                  encoding="utf-8")
+    res = limit.run(con, Context(delist_period_file=str(p3)))
+    assert res.metrics["beyond_band_st_delist_period_rows"] == 0
 
 
 def test_resume_after_long_suspension_is_info(con):
