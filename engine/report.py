@@ -550,6 +550,17 @@ def _pct(x: float | None) -> str:
     return "—" if x is None else f"{x * 100:.2f}%"
 
 
+def _in_range_universe_size(payload: dict) -> int | None:
+    """区间内可用股票数（来自随机基准/股票池 bootstrap），用于解释 codes 与池大小的差异。"""
+    ev = payload.get("evidence") or {}
+    for e in ev.get("per_signal") or []:
+        for key in ("random_benchmark", "universe_bootstrap"):
+            size = (e.get(key) or {}).get("universe_size")
+            if size:
+                return size
+    return None
+
+
 def _f(x: float | None, nd: int = 2) -> str:
     return "—" if x is None else f"{x:.{nd}f}"
 
@@ -628,26 +639,42 @@ def _render_evidence_head(a, payload: dict) -> None:
     a("")
 
 
-def _render_methodology_sections(a, payload: dict) -> None:
-    """多重检验、参数/时间/起点/股票池/随机基准/成本六张表。"""
-    ev = payload.get("evidence")
-    if not ev:
-        return
-    mt = ev["multiple_testing"]
-    a("## 4. 多重检验校正（Bonferroni 与 Benjamini-Hochberg）")
-    a("")
+def _signal_label(e: dict) -> str:
+    return f"{e['signal']} · {_param_label(e['signal'], e['params'])} · H={e['holding_days']}"
+
+
+def _render_evidence_map(a, ev: dict) -> None:
+    """证据区间与「每节回答什么问题」的导航表，放在第 4 节开头。"""
     period = ev.get("period")
     if period:
         a(
-            f"> 本节所有证据表（参数、分年、起点、股票池、随机基准、成本）都跑在"
+            f"> 第 4-9 节的证据表（多重检验、参数、时间/起点、股票池、随机基准、成本）都跑在"
             f"**{period['label']} {period['start']} ~ {period['end']}**"
             f"（{period['n_windows']} 段 × 60 日，共 {period['n_sessions']} 个交易日），"
             "与主表的年化/超额/多重检验 p 值同一区间，可直接对照。"
         )
         a("")
+    a("| 节 | 回答的问题 | 读法 |")
+    a("| --- | --- | --- |")
+    a("| 4. 多重检验 | 10 个配置里挑最好的，是信号还是运气？ | 校正后 p 仍小，才不是抽样噪声 |")
+    a("| 5. 参数稳健性 | 参数挪 ±20% 结论还在吗？ | 一挪就翻向 = 过拟合 |")
+    a("| 6. 时间/起点稳健性 | 是否靠某一年、某个起点撑着？ | 逐年、逐起点同向才可信 |")
+    a("| 7. 股票池敏感性 | 换一批股票结论还成立吗？ | bootstrap 分布整体跨零 = 不稳健 |")
+    a("| 8. 随机选股基准 | 打得过随机抓 5 只吗？ | 跑不赢随机 = 没有选股 alpha |")
+    a("| 9. 成本敏感性 | 加上真实成本还剩多少？ | 0bps 就为负 = 亏损与成本无关 |")
+    a("")
+
+
+def _render_multiple_testing(a, ev: dict) -> None:
+    """第 4 节：多重检验校正。"""
+    mt = ev["multiple_testing"]
+    a("## 4. 多重检验校正（Bonferroni 与 Benjamini-Hochberg）")
+    a("")
+    _render_evidence_map(a, ev)
     a(
         f"- 测试数 **N={mt['tested_n']}**：主表 8 个配置 + ST 对照 2 个。"
-        f"alpha={mt['alpha']:.2f}，**期望假阳性 {mt['expected_false_positives']:.2f} 个**。"
+        f"alpha={mt['alpha']:.2f}，**complete null 下期望假阳性 "
+        f"{mt['expected_false_positives']:.2f} 个**。"
     )
     a(
         "- 原假设：日超额收益均值 = 0；备择：≠ 0（**双侧**）。"
@@ -683,24 +710,41 @@ def _render_methodology_sections(a, payload: dict) -> None:
     )
     a("")
 
-    for e in ev["per_signal"]:
-        label = f"{e['signal']} · {_param_label(e['signal'], e['params'])} · H={e['holding_days']}"
-        a(f"### {label}")
+
+def _render_evidence_section(a, ev: dict, heading: str, blocks: tuple[str, ...]) -> None:
+    """一类证据一个二级标题；其下按配置列 ``###`` 子表，读者可直接按节定位。"""
+    a(heading)
+    a("")
+    period = ev.get("period")
+    if period:
+        a(
+            f"> 区间：{period['start']} ~ {period['end']}"
+            f"（{period['n_windows']} 段 × 60 日，{period['n_sessions']} 个交易日）；与主表同口径。"
+        )
         a("")
-        p = e.get("period")
-        if p:
-            a(
-                f"> 区间：{p['start']} ~ {p['end']}（{p['n_windows']} 段 × 60 日，"
-                f"{p['n_sessions']} 个交易日）；与主表同口径。"
-            )
-            a("")
-        _render_param_table(a, e["parameter"])
-        _render_time_table(a, e["time"])
-        _render_start_table(a, e["starts"])
-        _render_universe_table(a, e["universe_bootstrap"])
-        _render_strategy_universe_table(a, e["strategy_universe_bootstrap"])
-        _render_random_table(a, e["random_benchmark"])
-        _render_cost_table(a, e["cost"])
+    for e in ev["per_signal"]:
+        a(f"### {_signal_label(e)}")
+        a("")
+        for block in blocks:
+            _EVIDENCE_RENDERERS[block](a, e[block])
+
+
+def _render_methodology_sections(a, payload: dict) -> None:
+    """第 4-9 节：多重检验、参数、时间/起点、股票池、随机基准、成本各占一节。"""
+    ev = payload.get("evidence")
+    if not ev:
+        return
+    _render_multiple_testing(a, ev)
+    _render_evidence_section(a, ev, "## 5. 参数稳健性（单参数 ±20%）", ("parameter",))
+    _render_evidence_section(a, ev, "## 6. 时间稳健性（分年）与起点敏感性", ("time", "starts"))
+    _render_evidence_section(
+        a,
+        ev,
+        "## 7. 股票池敏感性（随机 80% bootstrap）",
+        ("universe_bootstrap", "strategy_universe_bootstrap"),
+    )
+    _render_evidence_section(a, ev, "## 8. 随机选股基准（Monte Carlo）", ("random_benchmark",))
+    _render_evidence_section(a, ev, "## 9. 成本敏感性", ("cost",))
 
 
 def _render_param_table(a, p: dict) -> None:
@@ -878,6 +922,66 @@ def _render_cost_table(a, c: dict) -> None:
     a("")
 
 
+_EVIDENCE_RENDERERS = {
+    "parameter": _render_param_table,
+    "time": _render_time_table,
+    "starts": _render_start_table,
+    "universe_bootstrap": _render_universe_table,
+    "strategy_universe_bootstrap": _render_strategy_universe_table,
+    "random_benchmark": _render_random_table,
+    "cost": _render_cost_table,
+}
+
+
+_CHANGED_FILES = (
+    (
+        "engine/stats.py",
+        "多重检验校正（Bonferroni / Benjamini-Hochberg）、Newey-West HAC 显著性检验、"
+        "bootstrap 区间与百分位。",
+    ),
+    (
+        "engine/robustness.py",
+        "参数 ±20% 扰动、分年表现、起点敏感性、随机 80% 股票池 bootstrap、"
+        "随机选股 Monte Carlo 基准；全部固定 seed 并写入 payload。",
+    ),
+    (
+        "engine/costs.py",
+        "滑点 0/5/10/20bps × 佣金 1×/2× 成本扫描，返回死亡成本与 `survives` 门槛判定。",
+    ),
+    (
+        "engine/methodology.py",
+        "显著性汇总、多重检验结果整理、0-9 可信度评分（样本/显著性/方向一致的稳健性）、"
+        "结论判定与「推翻前必须先过」的排除检查。",
+    ),
+    (
+        "engine/report.py",
+        "把上述证据接入回测报告：按样本外区间跑全部证据、渲染第 4-9 节、"
+        "记录 seed 与区间、生成可信度表与改动清单。",
+    ),
+    (
+        "tests/engine/test_stats.py",
+        "统计方法单测：已知分布 p 值、手算 BH/Bonferroni、HAC 与 bootstrap。",
+    ),
+    (
+        "tests/engine/test_robustness.py",
+        "稳健性单测：扰动、分年、起点、股票池 bootstrap、随机基准与 seed 可复现。",
+    ),
+    ("tests/engine/test_costs.py", "成本扫描单测：死亡成本、`survives` 门槛、负基准不计通过。"),
+    (
+        "tests/engine/test_methodology.py",
+        "方法论单测：多重检验计数、方向一致的稳健性评分、结论判定。",
+    ),
+    (
+        "tests/engine/test_report_methodology.py",
+        "报告接线单测：证据区间等于 walkforward OOS、章节与关键口径存在。",
+    ),
+    (
+        "engine/docs/backtest-report.md",
+        "本报告：由冻结快照渲染，含多重检验、稳健性、随机基准、成本与可信度评级。",
+    ),
+)
+
+
 def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = None) -> str:
     dv = payload["data_version"]
     aux = payload.get("aux", {})
@@ -949,9 +1053,12 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("")
     a("## ⚠️ 样本说明：股票池仍在回填")
     a("")
+    in_range = _in_range_universe_size(payload)
     a(
         f"- 本次回测的数据版本：`rows={dv['rows']}`、`codes={dv['codes']}`、"
-        f"`{dv['first_date']} ~ {dv['last_date']}`、`sha256={dv['sha256'][:16]}…`。"
+        f"`{dv['first_date']} ~ {dv['last_date']}`、`sha256={dv['sha256'][:16]}…`"
+        + (f"，**区间内可用 {in_range} 只**（见第 7、8 节）" if in_range else "")
+        + "。"
     )
     a(
         "- **canonical 库的 `stock_daily` 仍在后台回填**：当前样本只覆盖 "
@@ -1195,7 +1302,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
 
     _render_methodology_sections(a, payload)
 
-    a("## 9. 可复现性")
+    a("## 10. 可复现性")
     a("")
     a("同一命令跑两次，指标逐位一致。对照 hash 如下：")
     a("")
@@ -1224,7 +1331,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("    --compare run2.json --out-md engine/docs/backtest-report.md")
     a("```")
     a("")
-    a("## 10. 防未来函数")
+    a("## 11. 防未来函数")
     a("")
     a(
         "- 信号在 T 日收盘后生成，`signals` 侧 `view.as_of == T`，任何 `trade_date > T` "
@@ -1242,19 +1349,18 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
         "（含未来数据扰动不变性：污染 cut 日之后的价格，cut 日之前净值逐位相同）。"
     )
     a("")
-    a("## 11. 改动清单")
+    a("## 12. 改动清单")
+    a("")
+    a("本报告对应的改动（多重检验与稳健性评估这一批）：")
     a("")
     a("| 文件 | 说明 |")
     a("| --- | --- |")
+    for path, desc in _CHANGED_FILES:
+        a(f"| `{path}` | {desc} |")
+    a("")
     a(
-        "| `engine/report.py` | `run_suite()` 新增 `aux_db` 参数：从**同一个 db** 读 "
-        "`stock_meta`/`stock_industry`（`signals.auxdata.load_aux`），并把 `Aux` 传给 "
-        "`SignalBacktestSource`；CLI 新增 `--aux-db`；`payload` 记录 `aux` 状态"
-        "（`st_source`/`industry_source`/`degraded`）；新增 ST 剔除对照档。 |"
-    )
-    a(
-        "| `tests/engine/test_report_aux.py` | 新增：`run_suite` 把 aux 透传到信号源、"
-        "`--aux-db` 覆盖、ST 对照档、`content_hash` 可复现。 |"
+        "更早的 T12 aux 改动（ST/行业主数据接入、`--aux-db`、ST 剔除对照档）见 `engine/report.py` 的 "
+        "`run_suite()` 与 `tests/engine/test_report_aux.py`，本节不再重复。"
     )
     a("")
     a("`signals/**`、`contracts/**`、`backend/**`、`web/**`、`data/**` 均未改动。")

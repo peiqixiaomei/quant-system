@@ -101,6 +101,65 @@ def test_report_markdown_contains_required_sections(payload):
     assert str(report.EVIDENCE_SEED) in md
 
 
+def test_report_gives_each_evidence_kind_its_own_top_level_section(payload):
+    """稳健性/随机基准/成本不能挂在「多重检验」章下，章节编号也不能断档。"""
+    md = report.render_markdown(payload)
+    headings = [line for line in md.splitlines() if line.startswith("## ")]
+    numbered = [h for h in headings if h[3:4].isdigit()]
+    assert [h.split(".")[0][3:] for h in numbered] == [str(n) for n in range(1, len(numbered) + 1)]
+    for section in (
+        "## 4. 多重检验校正",
+        "## 5. 参数稳健性",
+        "## 6. 时间稳健性",
+        "## 7. 股票池敏感性",
+        "## 8. 随机选股基准",
+        "## 9. 成本敏感性",
+    ):
+        assert section in md
+
+    def section_body(heading: str) -> str:
+        start = md.index(heading)
+        rest = md[start + len(heading) :]
+        nxt = rest.find("\n## ")
+        return rest if nxt < 0 else rest[:nxt]
+
+    assert "成本敏感性" in section_body("## 9. 成本敏感性")
+    assert "随机选股基准（Monte Carlo）" in section_body("## 8. 随机选股基准")
+    # 第 4 节可以有导航表，但不能真的包含成本表或随机基准表。
+    mt_body = section_body("## 4. 多重检验校正")
+    assert "| 滑点 bps |" not in mt_body
+    assert "**随机选股基准（Monte Carlo）**" not in mt_body
+    assert "**参数扰动" not in mt_body
+
+
+def test_report_changelog_lists_every_engine_file_this_work_touched(payload):
+    md = report.render_markdown(payload)
+    start = md.index("## 12. 改动清单")
+    body = md[start:]
+    for path in (
+        "engine/stats.py",
+        "engine/robustness.py",
+        "engine/costs.py",
+        "engine/methodology.py",
+        "engine/report.py",
+        "tests/engine/test_stats.py",
+        "tests/engine/test_robustness.py",
+        "tests/engine/test_costs.py",
+        "tests/engine/test_methodology.py",
+        "tests/engine/test_report_methodology.py",
+        "engine/docs/backtest-report.md",
+    ):
+        assert f"`{path}`" in body, path
+
+
+def test_sample_note_explains_codes_vs_in_range_universe(payload):
+    """codes 是加载区间内的代码数，bootstrap 用的是区间内可用数，必须点明。"""
+    md = report.render_markdown(payload)
+    size = payload["evidence"]["per_signal"][0]["random_benchmark"]["universe_size"]
+    assert f"codes={payload['data_version']['codes']}" in md
+    assert f"区间内可用 {size} 只" in md
+
+
 def test_report_markdown_does_not_crash_without_evidence():
     md = report.render_markdown(
         {
