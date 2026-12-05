@@ -1,6 +1,6 @@
 # A 股因子研究首轮报告
 
-生成时间：2026-12-05T20:15:18。所有数字由 `python -m research.run` 从快照实际计算，无手填值。
+生成时间：2026-12-05T20:16:58。所有数字由 `python -m research.run` 从快照实际计算，无手填值。
 
 ## 1. 摘要
 
@@ -324,7 +324,7 @@
 ```sh
 python -m research.run \
   --snapshot C:\Users\qiaozhilaoge\AppData\Local\Temp\factor-research-20261205-194852.db \
-  --out research/docs/factor-report-20261204.md
+  --out research/docs/factor-report-20261205.md
 ```
 
 ## 7. 下一步建议
@@ -334,7 +334,7 @@ python -m research.run \
 - 因子池扩展：量价背离、盈余动量、分析师修正、资金流；每个新因子先固定参数再看 test。
 - 增加 block bootstrap 或 Newey-West 标准误，当前 t 值只作描述。
 
-### 6. ST 事件研究（ST_TRANS 的补充）
+## 8. ST 事件研究（ST_TRANS 的补充）
 
 事件定义为相对最近一个已知 ST 状态的变化（NULL 日跳过）。可计算 20 日持有期的事件共 147 个。超额收益 = 个股前向收益 − 当日等权合格池前向收益。
 

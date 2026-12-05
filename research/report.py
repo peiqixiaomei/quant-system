@@ -202,7 +202,7 @@ def _st_section(results: dict[str, Any]) -> list[str]:
     study = results["st_event_study"]
     summary = study["summary"]
     lines = [
-        "### 6. ST 事件研究（ST_TRANS 的补充）",
+        "## 8. ST 事件研究（ST_TRANS 的补充）",
         "",
         "事件定义为相对最近一个已知 ST 状态的变化（NULL 日跳过）。可计算 "
         f"20 日持有期的事件共 {summary['n_events']} 个。"
@@ -308,7 +308,7 @@ def render_report(results: dict[str, Any]) -> str:
             "python -m research.run \\",
             f"  --snapshot {snap['path']} \\",
             f"  --out research/docs/factor-report-"
-            f"{snap['end'].replace('-', '')}.md",
+            f"{results['generated_at'][:10].replace('-', '')}.md",
             "```",
             "",
             "## 7. 下一步建议",
