@@ -288,18 +288,47 @@ def _factor_section(result: dict[str, Any], number: int) -> list[str]:
 
 def _summary_table(results: dict[str, Any]) -> list[str]:
     lines = [
-        "| 因子 | 结论 | test IC 均值 | test ICIR | test 多空年化 | test 换手 |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| 因子 | 结论 | test IC 均值 | test ICIR | test 多空年化(毛) | test 10bp 净 | test 换手 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for name, result in results["factors"].items():
         test = result["test"]
+        net10 = _cost_by_bps(result).get(10.0, {}).get("net_ann_return")
         lines.append(
             f"| {name} | {result['conclusion']['status']} | "
             f"{_f(test['ic']['ic_mean'])} | {_f(test['ic']['icir'])} | "
             f"{_pct(test['long_short']['ann_return'], 1)} | "
+            f"{_pct(net10, 1)} | "
             f"{_pct(test['turnover']['top_turnover_mean'], 1)} |"
         )
     return lines
+
+
+def _summary_cost_note(results: dict[str, Any]) -> str:
+    def net(name: str) -> float:
+        result = results["factors"].get(name)
+        if not result:
+            return float("nan")
+        row = _cost_by_bps(result).get(10.0)
+        return float(row["net_ann_return"]) if row else float("nan")
+
+    quoted = "、".join(
+        f"{name} {_pct(net(name), 1)}"
+        for name in ("ABTURN", "REV_5", "LOWVOL_20")
+        if np.isfinite(net(name))
+    )
+    mom = net("MOM_60_20")
+    mom_text = (
+        f"MOM 仍为负（{_pct(mom, 1)}）"
+        if np.isfinite(mom) and mom < 0
+        else f"MOM 为 {_pct(mom, 1)}"
+        if np.isfinite(mom)
+        else "MOM 无成本估计"
+    )
+    return (
+        f"毛收益未扣成本；10bp 单边假设下 {quoted}，{mom_text}，"
+        "ST_TRANS 分组无定义、不计成本；成本敏感性见第 4 节末表。"
+    )
 
 
 def _st_section(results: dict[str, Any]) -> list[str]:
@@ -364,6 +393,8 @@ def render_report(results: dict[str, Any]) -> str:
         "**不具统计显著性意义上的可交易结论**。",
         "",
         *_summary_table(results),
+        "",
+        _summary_cost_note(results),
         "",
         "## 2. 数据与样本",
         "",
