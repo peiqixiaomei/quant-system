@@ -70,40 +70,95 @@ def test_multiple_testing_counts_all_configs():
     assert mt["lag"] == 5
 
 
-def test_credibility_score_bounds_and_components():
-    r = _result()
+def _consistent_negative_robustness():
+    return {
+        "fragile_params": [],
+        "base": -0.5,
+        "rows": [
+            {"param": "base", "metric": -0.5},
+            {"param": "x", "metric": -0.42},
+            {"param": "x", "metric": -0.61},
+        ],
+        "time": {
+            "best_year_share_of_gain": None,
+            "positive_years": 0,
+            "years": [{"year": "2024", "return": -0.2}, {"year": "2025", "return": -0.65}],
+        },
+        "starts": {
+            "rows": [
+                {"start": "2024-07-31", "metric": -0.5},
+                {"start": "2025-01-27", "metric": -0.49},
+            ]
+        },
+    }
+
+
+def test_credibility_rewards_consistently_negative_conclusion():
+    """全负但处处一致 = 结论可靠，稳健性应满分（衡量的是结论，不是赚钱）。"""
+    r = _result(excess_ann=-0.5)
+    mt = methodology.multiple_testing_for_results([r])
+    out = methodology.credibility(
+        r,
+        mt,
+        _consistent_negative_robustness(),
+        {"percentile": 0.0},
+        {"survives": False, "death": None, "worst_case": {"metric": -0.6}},
+    )
+    assert out["direction"] == -1
+    assert out["components"]["robustness"]["score"] == 3
+    assert "全部为负" in out["components"]["robustness"]["note"]
+    assert out["rating"] in {"中", "高"}
+
+
+def test_credibility_rewards_consistently_positive_conclusion():
+    r = _result(excess_ann=0.4)
     mt = methodology.multiple_testing_for_results([r])
     rob = {
         "fragile_params": [],
-        "time": {"best_year_share_of_gain": 0.3, "positive_years": 3},
-        "starts": {"n": 4, "positive": 4},
+        "base": 0.4,
+        "rows": [{"param": "base", "metric": 0.4}, {"param": "x", "metric": 0.35}],
+        "time": {"years": [{"year": "2024", "return": 0.2}, {"year": "2025", "return": 0.3}]},
+        "starts": {"rows": [{"start": "2024-07-31", "metric": 0.4}]},
     }
-    random_bench = {"percentile": 0.99}
-    cost = {"death": None}
-    out = methodology.credibility(r, mt, rob, random_bench, cost)
-    assert 0 <= out["score"] <= 9
-    assert out["rating"] in {"低", "中", "高"}
-    assert out["components"]["sample"]["score"] == 3
+    out = methodology.credibility(
+        r, mt, rob, {"percentile": 0.99}, {"survives": True, "death": None}
+    )
+    assert out["direction"] == 1
     assert out["components"]["robustness"]["score"] == 3
 
 
-def test_credibility_penalizes_weak_evidence():
-    r = _result(trades=5, windows=2)
+def test_credibility_penalizes_sign_flip_not_low_performance():
+    """证据方向自相矛盾才扣分；这不是「策略差」的惩罚。"""
+    r = _result(excess_ann=-0.5)
     mt = methodology.multiple_testing_for_results([r])
     out = methodology.credibility(
         r,
         mt,
         {
             "fragile_params": ["x"],
-            "time": {"best_year_share_of_gain": 0.9, "positive_years": 0},
-            "starts": {"n": 4, "positive": 1},
+            "base": -0.5,
+            "rows": [{"param": "x", "metric": 0.02}],
+            "time": {"years": [{"year": "2024", "return": 0.1}, {"year": "2025", "return": -0.3}]},
+            "starts": {"rows": [{"start": "2024-07-31", "metric": 0.05}]},
         },
-        {"percentile": 0.1},
-        {"death": {"slippage_bps": 5}},
+        {"percentile": 0.9},
+        {"survives": False, "death": None},
     )
-    assert out["components"]["sample"]["score"] == 0
     assert out["components"]["robustness"]["score"] == 0
-    assert out["rating"] == "低"
+    assert "方向反转" in out["components"]["robustness"]["note"]
+
+
+def test_credibility_random_benchmark_negative_needs_below_median():
+    """负结论要拿随机基准分，必须严格低于随机中位数；恰好 50% 不算。"""
+    r = _result(excess_ann=-0.5)
+    mt = methodology.multiple_testing_for_results([r])
+    # 只保留随机基准这一项，避免 3 分上限把差别吃掉。
+    rob = {"fragile_params": [], "base": -0.5}
+    cost = {"survives": False, "death": None}
+    at_median = methodology.credibility(r, mt, rob, {"percentile": 0.5}, cost)
+    below = methodology.credibility(r, mt, rob, {"percentile": 0.3}, cost)
+    assert at_median["components"]["robustness"]["score"] == 0
+    assert below["components"]["robustness"]["score"] == 1
 
 
 def test_verdict_stronger_when_all_negative():

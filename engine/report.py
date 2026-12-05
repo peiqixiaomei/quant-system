@@ -285,6 +285,7 @@ def _summarize_evidence(
             {
                 "fragile_params": sig["parameter"]["fragile_params"],
                 "base": sig["parameter"]["base"],
+                "rows": sig["parameter"]["rows"],
                 "time": sig["time"],
                 "starts": sig["starts"],
             },
@@ -575,7 +576,8 @@ def _render_evidence_head(a, payload: dict) -> None:
     a("")
     a(
         f"- 多重检验：共测试 **{mt['tested_n']}** 个配置（主表 + ST 对照），"
-        f"alpha={mt['alpha']:.2f}，期望假阳性 **{mt['expected_false_positives']:.2f}** 个；"
+        f"alpha={mt['alpha']:.2f}，complete null 下期望假阳性 "
+        f"**{mt['expected_false_positives']:.2f}** 个；"
         f"Bonferroni 拒绝 {mt['bonferroni']['n_rejected']} 个，"
         f"BH 拒绝 {mt['benjamini_hochberg']['n_rejected']} 个。"
     )
@@ -606,7 +608,12 @@ def _render_evidence_head(a, payload: dict) -> None:
     a("")
     a(
         "评分口径：样本 0-3（交易笔数与样本外窗口数）、显著性 0-3（BH 校正后 p）、"
-        "稳健性 0-3（参数扰动、分年集中度、起点敏感、随机基准）。"
+        "稳健性 0-3（参数扰动、分年、起点、随机基准是否一致支持同一方向）。"
+    )
+    a(
+        "**评分衡量的是「结论是否可信」，不是「策略是否赚钱」**："
+        "稳健性按主表方向计分，全负但处处一致的配置同样可以拿满分；"
+        "低分表示「证据自相矛盾、无法判断」，不代表策略差。"
         "评级：0-3 低、4-6 中、7-9 高。"
     )
     a("")
@@ -698,6 +705,11 @@ def _render_methodology_sections(a, payload: dict) -> None:
 
 def _render_param_table(a, p: dict) -> None:
     a(f"**参数扰动 ±{p['pct']:.0%}**（单参数移动，其余不变；基准年化 {_pct(p['base'])}）")
+    a("")
+    a(
+        "> 口径：单窗口连续回测，不做 walkforward 分段拼接，"
+        "因此基准年化与主表（walkforward 拼接）可能有小幅差异，属正常口径差，不是矛盾。"
+    )
     a("")
     a("| 参数 | 变动 | 新值 | 年化 | 相对基准变化 | 备注 |")
     a("| --- | --- | --- | --- | --- | --- |")

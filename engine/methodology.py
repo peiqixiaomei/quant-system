@@ -163,42 +163,83 @@ def _score_significance(result: dict, mt: dict) -> tuple[int, str]:
     return 0, f"原始 p={raw_p:.4g}，BH 校正后 p={bh_p:.4g}（不显著）"
 
 
+def _direction(result: dict, robustness: dict) -> int:
+    """结论的方向：主表年化超额的符号（+1 跑赢、-1 跑输、0 无法判断）。"""
+    ann = (result.get("excess") or {}).get("annual_return")
+    if ann is None:
+        ann = robustness.get("base")
+    if ann is None:
+        return 0
+    return 1 if ann > 0 else (-1 if ann < 0 else 0)
+
+
+def _same_side(values: Sequence[float | None], direction: int) -> bool:
+    """所有值都非空、非零且与 direction 同号。"""
+    if direction == 0:
+        return False
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return False
+    return all(v != 0 and (v > 0) == (direction > 0) for v in vals)
+
+
 def _score_robustness(
-    robustness: dict, random_bench: dict | None, cost: dict | None
+    robustness: dict, random_bench: dict | None, cost: dict | None, direction: int = 0
 ) -> tuple[int, str]:
+    """稳健性 0-3：证据是否一致地支持**同一方向**的结论，而不是策略是否赚钱。
+
+    低分表示「证据自相矛盾、无法判断」，不是「策略差」。一个全负但处处一致
+    的配置同样可以拿满分，因为「信号无效」这个结论本身是可靠的。
+    """
     score = 0
     notes = []
+    word = {1: "正", -1: "负", 0: "零"}.get(direction, "零")
+
+    rows = robustness.get("rows") or []
+    metrics = [r.get("metric") for r in rows if r.get("param") != "base"]
     fragile = robustness.get("fragile_params") or []
-    base = robustness.get("base")
     if fragile:
-        notes.append(f"脆弱参数: {', '.join(fragile)}")
-    elif base is not None and base <= 0:
-        # 「不会由正转负」对一个本来就全负的策略是空洞的，不能当优点计分。
-        notes.append("参数扰动无「由正转负」断裂（但基准本身为负，不计分）")
+        notes.append(f"参数扰动出现方向反转: {', '.join(fragile)}")
+    elif metrics and _same_side(metrics, direction):
+        score += 1
+        notes.append(f"参数扰动 {len(metrics)} 项全部保持为{word}")
+    elif metrics:
+        flipped = sum(1 for m in metrics if not _same_side([m], direction))
+        notes.append(f"参数扰动有 {flipped} 项方向反转")
     else:
+        notes.append("无参数扰动数据")
+
+    years = (robustness.get("time") or {}).get("years") or []
+    year_returns = [y.get("return") for y in years]
+    if _same_side(year_returns, direction):
         score += 1
-        notes.append("参数扰动无脆弱项")
-    time = robustness.get("time") or {}
-    share = time.get("best_year_share_of_gain")
-    if share is not None and share <= 0.6 and time.get("positive_years", 0) >= 2:
+        notes.append(f"{len(year_returns)} 个年度全部为{word}")
+    elif year_returns:
+        same = sum(1 for v in year_returns if _same_side([v], direction))
+        notes.append(f"仅 {same}/{len(year_returns)} 个年度为{word}")
+
+    start_rows = (robustness.get("starts") or {}).get("rows") or []
+    start_metrics = [r.get("metric") for r in start_rows]
+    if _same_side(start_metrics, direction):
         score += 1
-        notes.append(f"收益未过度集中（最好年份占 {share:.0%}）")
-    elif share is not None:
-        notes.append(f"收益集中（最好年份占 {share:.0%}）")
-    starts = robustness.get("starts") or {}
-    if starts.get("n") and starts.get("positive") is not None:
-        if starts["positive"] == starts["n"]:
-            score += 1
-            notes.append(f"起点敏感: {starts['n']} 个起点全为正")
-        else:
-            notes.append(f"起点敏感: {starts['positive']}/{starts['n']} 个起点为正")
+        notes.append(f"{len(start_metrics)} 个起点全部为{word}")
+    elif start_metrics:
+        same = sum(1 for v in start_metrics if _same_side([v], direction))
+        notes.append(f"仅 {same}/{len(start_metrics)} 个起点为{word}")
+
     if random_bench and random_bench.get("percentile") is not None:
         pct = random_bench["percentile"]
-        if pct >= 0.95:
+        if direction > 0 and pct >= 0.95:
             score += 1
-            notes.append(f"随机 5 股基准百分位 {pct:.0%}")
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（显著跑赢随机）")
+        elif direction < 0 and pct < 0.5:
+            score += 1
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（跑输随机中位数，支持「无 alpha」）")
+        elif direction > 0:
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著跑赢随机，正结论不成立）")
         else:
-            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著超过随机）")
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未跑输随机，负结论不成立）")
+
     if cost and cost.get("death") is not None:
         notes.append(f"死亡成本: {cost['death']['slippage_bps']}bps")
     elif cost and cost.get("survives") is False:
@@ -227,8 +268,9 @@ def credibility(
     """
     s_sample, n_sample = _score_sample(result)
     s_sig, n_sig = _score_significance(result, mt)
+    direction = _direction(result, robustness)
     if evaluated:
-        s_rob, n_rob = _score_robustness(robustness, random_bench, cost)
+        s_rob, n_rob = _score_robustness(robustness, random_bench, cost, direction)
     else:
         s_rob, n_rob = 0, "未单独评估（仅代表配置做了稳健性）"
     total = s_sample + s_sig + s_rob
@@ -242,6 +284,7 @@ def credibility(
         "score": total,
         "max_score": 9,
         "rating": rating,
+        "direction": direction,
         "components": {
             "sample": {"score": s_sample, "max": 3, "note": n_sample},
             "significance": {"score": s_sig, "max": 3, "note": n_sig},

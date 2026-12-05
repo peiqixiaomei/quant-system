@@ -141,11 +141,13 @@ def test_credibility_rewards_all_components():
         mt,
         {
             "fragile_params": [],
-            "time": {"best_year_share_of_gain": 0.2, "positive_years": 3},
-            "starts": {"n": 5, "positive": 5},
+            "base": 0.1,
+            "rows": [{"param": "base", "metric": 0.1}, {"param": "x", "metric": 0.12}],
+            "time": {"years": [{"year": "2024", "return": 0.1}, {"year": "2025", "return": 0.2}]},
+            "starts": {"rows": [{"start": "2024-07-31", "metric": 0.1}]},
         },
         {"percentile": 0.99},
-        {"death": None},
+        {"death": None, "survives": True},
     )
     assert out["components"]["sample"]["score"] == 3
     assert out["components"]["robustness"]["score"] == 3
