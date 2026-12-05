@@ -50,6 +50,7 @@ from typing import Any
 import pandas as pd
 
 from engine.matcher import FeeModel
+from research.data import snapshot_info
 from research.pool_study import (
     H1Config,
     PoolData,
@@ -77,6 +78,41 @@ CONFIRMATORY_LABELS = ("tested_pass", "tested_fail", "insufficient_sample")
 #: Vocabulary for a window that has already been observed.  No p-value in this
 #: mode is evidence of anything; it is a description of what the subset did.
 EXPLORATORY_LABEL = "exploratory"
+
+#: Marker written the first time the confirmatory window is consumed.  Its
+#: presence demotes every later run to ``exploratory``: "run once" kept only in
+#: prose is not a constraint, and an error message invites a workaround, while
+#: a silent demotion cannot be routed around.
+RUN_LEDGER = Path(__file__).resolve().parent / "docs" / ".h1_confirmatory_run"
+
+
+def _read_ledger() -> dict[str, str] | None:
+    """First-run record, or ``None`` if the window is still unspent."""
+    if not RUN_LEDGER.is_file():
+        return None
+    text = RUN_LEDGER.read_text(encoding="utf-8")
+    record: dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip():
+            record[key.strip()] = value.strip()
+    return record
+
+
+def _write_ledger(*, window: tuple[str, str], sha256: str, n: int) -> None:
+    RUN_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    RUN_LEDGER.write_text(
+        "\n".join(
+            [
+                f"first_run_at={datetime.now().isoformat(timespec='seconds')}",
+                f"window={window[0]}..{window[1]}",
+                f"snapshot_sha256={sha256}",
+                f"n={n}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
 
 
 def code_coverage(data: PoolData, daily: pd.DataFrame) -> dict[str, Any]:
@@ -119,6 +155,19 @@ def _confirmatory_window(data: PoolData, cfg: H1Config) -> tuple[str, str] | Non
     return str(after[0].date()), str(after[-1].date())
 
 
+def _snapshot_sha(db: str | Path) -> str:
+    """Content hash of the database the run read, for the ledger.
+
+    The canonical database is a live SQLite file with a WAL, so this hash does
+    not pin the visible content the way an exported snapshot's does.  It is
+    recorded as "which file was read", not as a reproducible anchor.
+    """
+    path = Path(db)
+    if not path.is_file():
+        return "unavailable"
+    return snapshot_info(path).sha256
+
+
 def run_h1(
     db: str | Path, *, force: bool = False, confirmatory: bool = False
 ) -> dict[str, Any]:
@@ -150,6 +199,7 @@ def run_h1(
 
     fees = FeeModel()
     if confirmatory:
+        spent = _read_ledger()
         window = _confirmatory_window(data, cfg)
         if window is None:
             return {
@@ -162,19 +212,28 @@ def run_h1(
                 "reason": f"no trading days after {PLAN_FROZEN_ON} with enough "
                 f"forward bars to hold {cfg.hold_days} days",
                 "window": None,
+                "already_spent": spent,
             }
         start, end = window
         sample, counts = build_h1_sample(data, wide, daily, cfg, start=start, end=end)
-        result = h1_test(sample, fees, cfg)
+        # A second run on the same window is not confirmatory any more, and the
+        # window does not grow: it is pinned to the freeze date, so re-reading
+        # it later cannot become a fresh test either.
+        label = EXPLORATORY_LABEL if spent else None
+        result = h1_test(sample, fees, cfg, label=label)
+        if not spent:
+            _write_ledger(window=window, sha256=_snapshot_sha(db), n=result["n"])
         return {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
-            "mode": "confirmatory",
+            "mode": "confirmatory" if not spent else "exploratory",
             "plan_frozen_on": PLAN_FROZEN_ON,
             "config": cfg.as_dict(),
             "coverage": coverage,
             "window": [start, end],
             "test": result,
             "attrition": counts,
+            "already_spent": spent,
+            "spent_now": not spent,
         }
 
     train, train_counts = build_h1_sample(
@@ -213,7 +272,9 @@ def render(result: dict[str, Any]) -> str:
     ]
     for prefix, block in cov["by_prefix"].items():
         lines.append(f"| {prefix} | {block['rate']:.1%} | {block['rows']} |")
-    if mode == "confirmatory":
+    # A confirmatory run always carries a ``window`` key (``None`` when there is
+    # no forward data yet).  A repeated run keeps that shape but is demoted.
+    if "window" in result:
         lines += _render_confirmatory(result)
         return "\n".join(lines)
 
@@ -263,19 +324,42 @@ def render(result: dict[str, Any]) -> str:
 
 def _render_confirmatory(result: dict[str, Any]) -> list[str]:
     if result.get("window") is None:
-        return [
+        lines = [
             "",
             f"**结论：`insufficient_sample`。** {result['reason']}",
             "",
             "这不代表 H1 被否定，只代表前向窗口还没攒够样本。等交易日累积后重跑。",
             "",
         ]
+        spent = result.get("already_spent")
+        if spent:
+            lines += [
+                f"注意：确认性窗口已于 {spent.get('first_run_at', '未知时间')} 被消耗"
+                f"（{spent.get('window', '?')}）。再攒到样本也只能记 `exploratory`。",
+                "",
+            ]
+        return lines
     block = result["test"]
     lines = [
         "",
         f"前向窗口：{result['window'][0]} ~ {result['window'][1]}。",
-        "**这个窗口在本次执行前没有被查看过，所以下面的 p 值才是证据。**",
-        "",
+    ]
+    spent = result.get("already_spent")
+    if spent:
+        lines += [
+            f"**确认性窗口已于 {spent.get('first_run_at', '未知时间')} 消耗"
+            f"（{spent.get('window', '?')}，n={spent.get('n', '?')}）。** "
+            "本次是同一窗口的第二次读取，因此结论降级为 `exploratory`："
+            "p 值保留，但不再算证据。",
+            "",
+        ]
+    else:
+        lines += [
+            "**这个窗口在本次执行前没有被查看过，所以下面的 p 值才是证据。** "
+            "本次执行已写入首次执行记录，之后的任何重跑都会自动降级为 `exploratory`。",
+            "",
+        ]
+    lines += [
         "| n | 净超额 | t | p | 95% CI | 结论 |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
@@ -289,7 +373,9 @@ def _render_confirmatory(result: dict[str, Any]) -> list[str]:
         )
     lines += [
         "",
-        "`tested_pass` 只表示数据与「负超额」一致，不表示这个策略可以交易。",
+        "`tested_pass` 只表示数据与「负超额」一致，不表示这个策略可以交易。"
+        if block["status"] == "tested_pass"
+        else "本表结论按上表标签读；`exploratory` 不是验证结论。",
         "",
     ]
     return lines

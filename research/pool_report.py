@@ -130,6 +130,11 @@ def render_report(results: dict[str, Any]) -> str:
         f"生成时间：{results['generated_at']}。所有数字由 `python -m research.pool_run` "
         "从只读 canonical 库实际计算，无手填值。",
         "",
+        "> **本报告文件名是 20261206，但 A/B 的数字与 2026-12-05 那一版完全一致。** "
+        "两版之间只有 `stock_daily` 的回填在推进（池内 join 覆盖率 27.9% → 28.0%），"
+        "而 A/B 只用 `limit_up_pool` 的计数，不读价格，因此不受影响。"
+        "如果看到两个日期，不是跑了两轮不同的分析。",
+        "",
         "## 0. 样本覆盖声明（先读）",
         "",
         f"- `limit_up_pool` 覆盖 {cov['pool_codes']} 只、{cov['pool_days']} 个交易日、"
@@ -420,7 +425,10 @@ def render_report(results: dict[str, Any]) -> str:
         "",
         "确认性窗口由 `PLAN_FROZEN_ON = \"2026-12-06\"` 与 `_confirmatory_window()` 强制，"
         "起点永远是冻结日之后第一个交易日，不能手工挑区间；执行前不得查看该窗口。"
-        "细节见 `research/docs/pool-event-study-C-plan.md`。",
+        "「只跑一次」也由代码强制：首次执行会写 "
+        "`research/docs/.h1_confirmatory_run`，之后的任何重跑自动降级为 `exploratory`，"
+        "且没有强制确认开关可以绕过。细节见 "
+        "`research/docs/pool-event-study-C-plan.md`。",
         "",
         "## 5. 局限",
         "",
@@ -517,8 +525,10 @@ def run_study(db: str | Path) -> dict[str, Any]:
             "layers": {
                 "exploratory": "frozen train/test windows, already looked at",
                 "robustness": "by-year sign consistency and excluding 2026-11-27/30",
-                "confirmatory": "trading days after the freeze date, unread before the run",
+                "confirmatory": "trading days after the freeze date, unread before "
+                "the run; a ledger file makes the second run exploratory",
             },
+            "run_ledger": "research/docs/.h1_confirmatory_run",
             "runner": "python -m research.pool_h1 --db <db>",
             "confirmatory_runner": "python -m research.pool_h1 --db <db> --confirmatory",
         },

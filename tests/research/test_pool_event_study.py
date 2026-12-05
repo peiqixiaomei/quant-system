@@ -486,3 +486,72 @@ def test_confirmatory_mode_reports_insufficient_sample_before_any_forward_day(tm
     assert result["status"] == "insufficient_sample"
     assert result["window"] is None
     assert "after" in result["reason"]
+
+
+def _forward_db(path: Path, *, days: int = 20, codes: int = 40) -> Path:
+    """A database whose calendar starts after the plan freeze date."""
+    calendar = pd.bdate_range("2026-12-07", periods=days)
+    rows = [
+        {
+            "code": f"000{i:03d}.SZ",
+            "trade_date": str(calendar[0].date()),
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+        for i in range(codes)
+    ]
+    bars = pd.DataFrame(
+        [
+            {
+                "code": f"000{i:03d}.SZ",
+                "trade_date": str(d.date()),
+                "open": 10.0 + 0.01 * j,
+                "pre_close": 9.9,
+                "is_st": 0,
+            }
+            for i in range(codes)
+            for j, d in enumerate(calendar)
+        ]
+    )
+    return _write_db(path, pd.DataFrame(rows), bars)
+
+
+def test_second_confirmatory_run_is_demoted_to_exploratory(tmp_path: Path, monkeypatch):
+    """The window is spent once; a repeat read cannot claim tested_pass again."""
+    import research.pool_h1 as h1
+
+    ledger = tmp_path / ".h1_confirmatory_run"
+    monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
+    db = _forward_db(tmp_path / "forward.db")
+
+    first = h1.run_h1(db, force=True, confirmatory=True)
+    assert ledger.is_file()
+    assert first["spent_now"] is True
+    assert first["already_spent"] is None
+    assert first["test"]["status"] in {"tested_pass", "tested_fail"}
+
+    second = h1.run_h1(db, force=True, confirmatory=True)
+    assert second["mode"] == "exploratory"
+    assert second["test"]["status"] == "exploratory"
+    assert second["already_spent"] is not None
+    assert second["spent_now"] is False
+    # The numbers are unchanged; only the claim is demoted.
+    assert second["test"]["mean_excess"] == pytest.approx(first["test"]["mean_excess"])
+    # The ledger keeps the *first* run, not the second.
+    assert "first_run_at" in ledger.read_text(encoding="utf-8")
+
+
+def test_ledger_records_window_and_snapshot_sha(tmp_path: Path, monkeypatch):
+    import research.pool_h1 as h1
+
+    ledger = tmp_path / ".h1_confirmatory_run"
+    monkeypatch.setattr(h1, "RUN_LEDGER", ledger)
+    db = _forward_db(tmp_path / "forward2.db")
+    h1.run_h1(db, force=True, confirmatory=True)
+
+    text = ledger.read_text(encoding="utf-8")
+    assert "window=2026-12-07.." in text
+    assert "snapshot_sha256=" in text
+    assert len(text.splitlines()) == 4

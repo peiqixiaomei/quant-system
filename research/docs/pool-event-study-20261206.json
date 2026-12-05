@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-06T00:06:02",
+  "generated_at": "2026-12-06T00:12:04",
   "stamp": "20261206",
   "config": {
     "board_min": 3,
@@ -48,7 +48,7 @@
     "days_2023": 129
   },
   "stock_daily": {
-    "codes": 1266
+    "codes": 1273
   },
   "ladder": {
     "overall": [
@@ -2236,13 +2236,13 @@
   },
   "h1_coverage": {
     "pool_codes": 3649,
-    "covered_codes": 1023,
-    "code_coverage": 0.2803507810359002,
-    "row_join_rate": 0.39264014371004385,
+    "covered_codes": 1029,
+    "code_coverage": 0.28199506714168265,
+    "row_join_rate": 0.3949384477201881,
     "by_prefix": {
       "002": {
-        "rate": 0.7752789845813102,
-        "joined": 9101,
+        "rate": 0.7826901780390152,
+        "joined": 9188,
         "rows": 11739
       },
       "600": {
@@ -2319,8 +2319,9 @@
     "layers": {
       "exploratory": "frozen train/test windows, already looked at",
       "robustness": "by-year sign consistency and excluding 2026-11-27/30",
-      "confirmatory": "trading days after the freeze date, unread before the run"
+      "confirmatory": "trading days after the freeze date, unread before the run; a ledger file makes the second run exploratory"
     },
+    "run_ledger": "research/docs/.h1_confirmatory_run",
     "runner": "python -m research.pool_h1 --db <db>",
     "confirmatory_runner": "python -m research.pool_h1 --db <db> --confirmatory"
   },
