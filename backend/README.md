@@ -25,6 +25,9 @@ backend/
 2. 源库默认 `data/quant.db`（SQLite，可用 `QUANT_SOURCE_DB` 覆盖）；存在则只读
    `ATTACH (TYPE sqlite, READ_ONLY)` 同步。`stock_daily` 每次启动增量补；`limit_up_pool`/
    `fund_flow`/`sector_daily`/`lhb_seat` 仅在目标表为空时整表灌入。不破坏源库。
+   `stock_daily.is_st`（契约 v0.3）同步前先 `PRAGMA table_info` 探测源表：源库已有该列则
+   同步 `TRY_CAST(is_st AS BOOLEAN)`，尚未 ALTER 时写 `NULL`，两种源库都能启动。
+   旧目标库缺该列时 `init()` 用 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补齐。
 3. 未安装 DuckDB → 自动回退 SQLite，直接用源库；启动日志会打印选中的 backend。
 4. 目标库无数据且无源库 → 写入 8 行最小种子，响应 `source: "seed"`。
 
