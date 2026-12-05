@@ -77,6 +77,12 @@
 
 ## 启动 / 停止 / 状态
 
+> **注意：同一台机器只能有一个部署目录。**
+> `\QuantSystem\QuantSystem-ClosePipeline` 与 `\QuantSystem\QuantSystem-Backup` 是当前用户级
+> 全局任务名，不按 worktree 隔离。在第二个 worktree 运行 `.\deploy\start.ps1` 会把任务重指到
+> 该 worktree；运行 `.\deploy\stop.ps1` 默认会卸载任务，原部署的收盘/备份调度随之失效。
+> 识别与恢复见下文「计划任务全局唯一：同一台机器只能有一个部署目录」。
+
 ```powershell
 # 一键启动（构建前端 + 后端 + watchdog，并安装/刷新收盘与备份计划任务）
 .\deploy\start.ps1
@@ -119,6 +125,81 @@
 前端静态服务器是 `deploy/lib/serve.py`，只用标准库：`/api/*` 反向代理到后端，
 其余路径优先返回实际文件，找不到时回退 `web/dist/index.html`，支持 Vue Router history 模式。
 
+### 计划任务全局唯一：同一台机器只能有一个部署目录
+
+`install-schedule.ps1` 固定使用任务路径 `\QuantSystem\` 和任务名
+`QuantSystem-ClosePipeline`、`QuantSystem-Backup`。这些名称是机器级/当前用户级的全局名称，
+不按 worktree、仓库目录或分支隔离；同一台机器上只会存在一套任务实例。
+
+- 在第二个 worktree 运行 `.\deploy\start.ps1`（默认安装计划任务）会通过
+  `Register-ScheduledTask -Force` 覆盖同名任务，把两个任务重指到第二个 worktree，
+  并把当时生效的 canonical/business/run/log/backup 路径固化进 action。原部署不再收到
+  收盘采集与备份调度。
+- 在第二个 worktree 运行 `.\deploy\stop.ps1` 默认会卸载这两个任务（`-KeepSchedule` 可保留），
+  原部署的调度会直接消失。
+- 复制或移动 worktree 不会迁移任务；action 里的脚本路径和 `WorkingDirectory` 仍指向安装时的
+  目录，必须在目标目录重新安装/刷新任务。
+
+#### 识别任务指向
+
+`.\deploy\status.ps1` 能看到 `close task` / `backup task` 是否存在及 `NextRunTime`，
+但不显示 action 指向的目录。需要核对目录时运行：
+
+```powershell
+Get-ScheduledTask -TaskPath "\QuantSystem\" | ForEach-Object {
+    [pscustomobject]@{
+        Name    = $_.TaskName
+        State   = $_.State
+        WorkDir = $_.Actions.WorkingDirectory
+        Args    = $_.Actions.Arguments
+    }
+} | Format-List
+```
+
+或：
+
+```powershell
+schtasks /query /tn "\QuantSystem\QuantSystem-ClosePipeline" /v /fo list
+```
+
+看 “Task To Run” / “Start In”。`Args` 中 `-File` 后的脚本路径和 `WorkingDirectory`
+即为当前任务指向的部署目录；两者应指向同一个目标 worktree。
+
+#### 恢复目标部署目录的调度
+
+回到目标部署目录后重新安装/刷新任务（`start.ps1` 默认会重装）：
+
+```powershell
+Set-Location <目标部署目录>
+.\deploy\start.ps1
+```
+
+也可显式重装：
+
+```powershell
+.\deploy\install-schedule.ps1 -Action install `
+  -CanonicalDb <目标 canonical> -BusinessDb <目标 business> `
+  -RunDir <目标 run dir> -LogDir <目标 log dir> -BackupRoot <目标备份根>
+```
+
+然后用 `.\deploy\status.ps1` 与上面的 `Get-ScheduledTask` 查询确认 `close task` /
+`backup task` 存在，且 action 已指回目标目录。`install-schedule.ps1` 会把 action 参数
+固化在安装时，换目录后必须重装/刷新任务，不能只复制 worktree。
+
+#### 在第二个 worktree 临时验证
+
+只想临时验证、不碰全局调度时：
+
+```powershell
+# 只起进程，不安装/不改写计划任务
+.\deploy\start.ps1 -NoSchedule
+
+# 停止时保留现有任务，避免卸载原部署的调度
+.\deploy\stop.ps1 -KeepSchedule
+```
+
+`-NoSchedule` 只跳过安装，`-KeepSchedule` 只跳过卸载；两者配合用于隔离验证。
+
 ## 收盘定时任务
 
 `deploy/close-pipeline.ps1` 复用仓库现有 CLI，不重写采集/预警逻辑：
@@ -137,6 +218,10 @@
 # 只安装备份任务
 .\deploy\install-schedule.ps1 -Action install -BackupOnly
 ```
+
+这两个任务名是当前用户级全局名称，不按 worktree 隔离；在第二个 worktree 安装会覆盖并重指
+同名任务，卸载则会让原部署失去调度。识别与恢复见上文
+「计划任务全局唯一：同一台机器只能有一个部署目录」。
 
 演练时不要真实抓数：用 `-DryRun` 只打印命令并执行 `--help`：
 
@@ -309,7 +394,8 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 4. `/api` 502：静态服务器无法连后端；检查 `QUANT_BACKEND_PORT` 是否与前端代理目标一致。
 5. watchdog 反复重启：看 `watchdog-events.jsonl` 的 `reason`/`exit_code`；修复后重新 `start.ps1`。
 6. 备份慢：860MB 库约 15–20 秒属正常；确认备份盘剩余空间 ≥2GB。
-7. 计划任务未触发：`install-schedule.ps1 -Action show` 查看 `NextRunTime`，并确认机器未休眠。
+7. 计划任务未触发：`install-schedule.ps1 -Action show` 查看 `NextRunTime`，并确认机器未休眠；
+   若时间正常仍未执行，按「计划任务全局唯一」核对 action 指向的部署目录（`status.ps1` 不显示该路径）。
 8. 恢复后校验失败：不要删除 `.pre-restore-*` 安全副本，先保留现场并检查 `restore.log`。
 
 ## 安全注意事项
