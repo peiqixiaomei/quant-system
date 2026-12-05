@@ -103,11 +103,11 @@ class BacktestEngine:
                 if not rows:
                     continue          # 当日无信号 ≠ 清仓；保持现有持仓
                 targets = select_targets(rows, cfg.top_n)
-                # 目标集合不变则不重排，避免无意义的手续费与滑点
-                # 静态信号表每日都会返回同一批目标：只在成员变化时下单，
-                # 避免把「每日重排」误当成调仓。轮换信号按 rebalance_every 已节流。
-                static = isinstance(self.signal_source, StaticSignalSource)
-                if (not static) or targets != last_targets:
+                # 目标集合不变则不重排，避免无意义的手续费与滑点。
+                # 静态信号表、以及任何「同一批目标会连续返回多日」的包装源都
+                # 依赖这条：只在成员变化时下单，否则每日按漂移后的价格重算
+                # 整手数会持续产生微调交易（滑点与费用被凭空放大）。
+                if targets != last_targets:
                     pending = self._build_orders(d, targets, portfolio, access)
                     last_targets = targets
 
@@ -125,7 +125,9 @@ class BacktestEngine:
             return True
         if isinstance(self.signal_source, StaticSignalSource):
             return True
-        return self.calendar.sessions(last_signal_day, date) >= self.config.rebalance_every
+        # sessions() 含两端：sessions(d0, d0) == 1。持有 k 个交易日应满足
+        # 「距上次信号已过 k 个交易日」，即 sessions - 1 >= k，故用 > k。
+        return self.calendar.sessions(last_signal_day, date) > self.config.rebalance_every
 
     def _build_orders(self, date: str, targets: list[str], portfolio: Portfolio,
                       access: DataAccess) -> list[Order]:
