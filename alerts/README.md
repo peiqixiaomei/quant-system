@@ -57,6 +57,10 @@ alerts/
 《交易规则》；沪市主板 ST 仍为 5%）。`limit_rate` 按 `Bar.trade_date` 判定断点，
 断点前（`< 2026-07-06`）按 5%、断点当天起按 10%；不传日期时按最新规则。
 
+**容差注意。** 本模块封板/触板判定容差为半分钱（0.005 元，`_TOL`），与数据层
+`0.011`（`data/quality`、`data/migrate`）和撮合层 `0.0051`（`engine.limits.TICK_EPS`）
+不同。三处容差口径不一致是既有状态，非本模块引入；跨模块对账时需留意。
+
 **幂等。** `alert` 表主键 `(rule_id, trade_date, symbol, evidence_key)`；
 `save_day` 先删当日该批规则的旧行再 upsert，因此同一天重跑结果完全一致，
 参数收紧导致某些预警消失时也会被清掉。`alert_id` 是
