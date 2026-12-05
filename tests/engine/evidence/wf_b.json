@@ -1,0 +1,426 @@
+{
+  "mode": "walkforward",
+  "signal": "demo_rotation",
+  "start": "2021-01-04",
+  "end": "2026-12-04",
+  "windows": [
+    {
+      "train": [
+        "2021-01-04",
+        "2022-01-12"
+      ],
+      "test": [
+        "2022-01-13",
+        "2022-04-15"
+      ],
+      "test_metrics": {
+        "total_return": -0.188481,
+        "annual_return": -0.590175,
+        "sharpe": -1.962113,
+        "max_drawdown": 0.282888,
+        "win_rate": 0.266667,
+        "profit_loss_ratio": 0.605491,
+        "turnover": 5.982964,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2021-04-06",
+        "2022-04-15"
+      ],
+      "test": [
+        "2022-04-18",
+        "2022-07-14"
+      ],
+      "test_metrics": {
+        "total_return": -0.223165,
+        "annual_return": -0.659926,
+        "sharpe": -2.472655,
+        "max_drawdown": 0.225001,
+        "win_rate": 0.2,
+        "profit_loss_ratio": 0.942338,
+        "turnover": 6.985618,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2021-07-05",
+        "2022-07-14"
+      ],
+      "test": [
+        "2022-07-15",
+        "2022-10-14"
+      ],
+      "test_metrics": {
+        "total_return": -0.233049,
+        "annual_return": -0.678026,
+        "sharpe": -3.402104,
+        "max_drawdown": 0.276101,
+        "win_rate": 0.230769,
+        "profit_loss_ratio": 0.707648,
+        "turnover": 5.739623,
+        "n_periods": 60,
+        "n_trades": 13
+      }
+    },
+    {
+      "train": [
+        "2021-09-29",
+        "2022-10-14"
+      ],
+      "test": [
+        "2022-10-17",
+        "2023-01-09"
+      ],
+      "test_metrics": {
+        "total_return": -0.050424,
+        "annual_return": -0.198275,
+        "sharpe": -0.439332,
+        "max_drawdown": 0.142361,
+        "win_rate": 0.533333,
+        "profit_loss_ratio": 0.798397,
+        "turnover": 6.143992,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2021-12-29",
+        "2023-01-09"
+      ],
+      "test": [
+        "2023-01-10",
+        "2023-04-11"
+      ],
+      "test_metrics": {
+        "total_return": 0.12003,
+        "annual_return": 0.622814,
+        "sharpe": 1.898014,
+        "max_drawdown": 0.076123,
+        "win_rate": 0.6,
+        "profit_loss_ratio": 1.572317,
+        "turnover": 5.752951,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2022-03-31",
+        "2023-04-11"
+      ],
+      "test": [
+        "2023-04-12",
+        "2023-07-11"
+      ],
+      "test_metrics": {
+        "total_return": -0.094742,
+        "annual_return": -0.346318,
+        "sharpe": -0.984313,
+        "max_drawdown": 0.194238,
+        "win_rate": 0.466667,
+        "profit_loss_ratio": 0.337036,
+        "turnover": 6.94474,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2022-07-01",
+        "2023-07-11"
+      ],
+      "test": [
+        "2023-07-12",
+        "2023-10-11"
+      ],
+      "test_metrics": {
+        "total_return": -0.137945,
+        "annual_return": -0.469534,
+        "sharpe": -2.114179,
+        "max_drawdown": 0.180958,
+        "win_rate": 0.2,
+        "profit_loss_ratio": 0.758102,
+        "turnover": 6.972578,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2022-09-26",
+        "2023-10-11"
+      ],
+      "test": [
+        "2023-10-12",
+        "2024-01-04"
+      ],
+      "test_metrics": {
+        "total_return": -0.095744,
+        "annual_return": -0.349403,
+        "sharpe": -1.405955,
+        "max_drawdown": 0.150878,
+        "win_rate": 0.285714,
+        "profit_loss_ratio": 0.999153,
+        "turnover": 6.503427,
+        "n_periods": 60,
+        "n_trades": 14
+      }
+    },
+    {
+      "train": [
+        "2022-12-26",
+        "2024-01-04"
+      ],
+      "test": [
+        "2024-01-05",
+        "2024-04-09"
+      ],
+      "test_metrics": {
+        "total_return": -0.065042,
+        "annual_return": -0.249678,
+        "sharpe": -0.775161,
+        "max_drawdown": 0.150993,
+        "win_rate": 0.333333,
+        "profit_loss_ratio": 1.444601,
+        "turnover": 6.517202,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2023-03-28",
+        "2024-04-09"
+      ],
+      "test": [
+        "2024-04-10",
+        "2024-07-08"
+      ],
+      "test_metrics": {
+        "total_return": -0.205757,
+        "annual_return": -0.626163,
+        "sharpe": -2.43273,
+        "max_drawdown": 0.318978,
+        "win_rate": 0.533333,
+        "profit_loss_ratio": 0.257502,
+        "turnover": 6.255627,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2023-06-28",
+        "2024-07-08"
+      ],
+      "test": [
+        "2024-07-09",
+        "2024-10-09"
+      ],
+      "test_metrics": {
+        "total_return": 0.064903,
+        "annual_return": 0.308114,
+        "sharpe": 0.858055,
+        "max_drawdown": 0.202097,
+        "win_rate": 0.363636,
+        "profit_loss_ratio": 1.173543,
+        "turnover": 4.953445,
+        "n_periods": 60,
+        "n_trades": 11
+      }
+    },
+    {
+      "train": [
+        "2023-09-20",
+        "2024-10-09"
+      ],
+      "test": [
+        "2024-10-10",
+        "2025-01-02"
+      ],
+      "test_metrics": {
+        "total_return": 0.242371,
+        "annual_return": 1.526767,
+        "sharpe": 2.066441,
+        "max_drawdown": 0.261327,
+        "win_rate": 0.727273,
+        "profit_loss_ratio": 1.129113,
+        "turnover": 3.463177,
+        "n_periods": 60,
+        "n_trades": 11
+      }
+    },
+    {
+      "train": [
+        "2023-12-21",
+        "2025-01-02"
+      ],
+      "test": [
+        "2025-01-03",
+        "2025-04-07"
+      ],
+      "test_metrics": {
+        "total_return": -0.048976,
+        "annual_return": -0.19304,
+        "sharpe": -0.473282,
+        "max_drawdown": 0.226119,
+        "win_rate": 0.5,
+        "profit_loss_ratio": 1.030801,
+        "turnover": 5.555082,
+        "n_periods": 60,
+        "n_trades": 14
+      }
+    },
+    {
+      "train": [
+        "2024-03-25",
+        "2025-04-07"
+      ],
+      "test": [
+        "2025-04-08",
+        "2025-07-04"
+      ],
+      "test_metrics": {
+        "total_return": -0.106488,
+        "annual_return": -0.381783,
+        "sharpe": -1.580417,
+        "max_drawdown": 0.270658,
+        "win_rate": 0.133333,
+        "profit_loss_ratio": 1.347531,
+        "turnover": 6.599756,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2024-06-25",
+        "2025-07-04"
+      ],
+      "test": [
+        "2025-07-07",
+        "2025-09-26"
+      ],
+      "test_metrics": {
+        "total_return": -0.05786,
+        "annual_return": -0.224751,
+        "sharpe": -0.77365,
+        "max_drawdown": 0.120782,
+        "win_rate": 0.333333,
+        "profit_loss_ratio": 1.242886,
+        "turnover": 6.522408,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2024-09-19",
+        "2025-09-26"
+      ],
+      "test": [
+        "2025-09-29",
+        "2025-12-29"
+      ],
+      "test_metrics": {
+        "total_return": 0.230976,
+        "annual_return": 1.429254,
+        "sharpe": 2.483568,
+        "max_drawdown": 0.174539,
+        "win_rate": 0.454545,
+        "profit_loss_ratio": 1.801598,
+        "turnover": 4.251519,
+        "n_periods": 60,
+        "n_trades": 11
+      }
+    },
+    {
+      "train": [
+        "2024-12-19",
+        "2025-12-29"
+      ],
+      "test": [
+        "2025-12-30",
+        "2026-04-02"
+      ],
+      "test_metrics": {
+        "total_return": -0.175443,
+        "annual_return": -0.561304,
+        "sharpe": -1.702558,
+        "max_drawdown": 0.274416,
+        "win_rate": 0.384615,
+        "profit_loss_ratio": 1.070336,
+        "turnover": 5.865656,
+        "n_periods": 60,
+        "n_trades": 13
+      }
+    },
+    {
+      "train": [
+        "2025-03-24",
+        "2026-04-02"
+      ],
+      "test": [
+        "2026-04-03",
+        "2026-07-02"
+      ],
+      "test_metrics": {
+        "total_return": 0.001416,
+        "annual_return": 0.006064,
+        "sharpe": 0.243323,
+        "max_drawdown": 0.175929,
+        "win_rate": 0.466667,
+        "profit_loss_ratio": 0.876955,
+        "turnover": 5.818734,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    },
+    {
+      "train": [
+        "2025-06-23",
+        "2026-07-02"
+      ],
+      "test": [
+        "2026-07-03",
+        "2026-09-24"
+      ],
+      "test_metrics": {
+        "total_return": -0.284057,
+        "annual_return": -0.760029,
+        "sharpe": -2.471066,
+        "max_drawdown": 0.33862,
+        "win_rate": 0.266667,
+        "profit_loss_ratio": 0.442393,
+        "turnover": 6.719945,
+        "n_periods": 60,
+        "n_trades": 15
+      }
+    }
+  ],
+  "oos_metrics": {
+    "total_return": -0.792303,
+    "annual_return": -0.293709,
+    "sharpe": -0.747838,
+    "max_drawdown": 0.809288,
+    "win_rate": 0.378277,
+    "profit_loss_ratio": 0.947322,
+    "turnover": 5.976234,
+    "n_periods": 1140,
+    "n_trades": 267
+  },
+  "data_version": {
+    "rows": 207401,
+    "codes": 147,
+    "first_date": "2021-01-04",
+    "last_date": "2026-12-04",
+    "sha256": "b9beb507bcd5a51a37c0d1ae291b3f1a9ed448f1155e29834a484b3c90b3b6c5"
+  },
+  "fingerprint": "8557ab6780b408139519b40740f54fa4736af8811a1d7559d9d54fbcc9477e54"
+}
