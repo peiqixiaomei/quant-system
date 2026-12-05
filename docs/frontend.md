@@ -82,10 +82,23 @@ overlay 200 / modal 300 / toast 400`；面板内边距 12–16px，表格行高 
 
 | 路由 | 页面 | 数据来源 |
 | --- | --- | --- |
-| `/` | 指挥台：KPI（样本/涨/跌/±1% 内/涨幅≥10%/跌幅≤-10%，直接由 11 档 buckets 求和）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/health`、`/market/breadth`、`/signals` |
+| `/` | 指挥台：KPI（样本/涨幅≥1% 家数/跌幅≤-1% 家数/±1% 内/涨幅≥10%/跌幅≤-10%，直接由 11 档 buckets 求和）、11 档柱状图 + 合计校验、数据健康、信号定义清单 | `/health`、`/market/breadth`、`/signals` |
 | `/market` | 行情：代码查询（纯数字补 `.SH/.SZ/.BJ`）、K 线 + 成交量、区间 60/120/250、指标条、日线明细 | `/market/daily` |
 | `/signals` | 信号清单（id/name/status/version/params/disclaimer）+ 单信号试跑（按 params spec 动态表单 → POST run → status/count/命中/meta.reason） | `/signals`、`/signals/{id}/run` |
 | `/paper` | 模拟盘：账户现金、持仓、委托流水、成交；盈亏位写「接口未提供」 | `/paper/accounts/{id}/orders` |
+
+### 指挥台 KPI 语义
+
+KPI 全部由 `/market/breadth` 的 11 档 `buckets` 直接求和，前端不做分档计算，因此标签
+必须与档位事实一致：
+
+- 「涨幅≥1% 家数」= 正档合计，「跌幅≤-1% 家数」= 负档合计。**这不是真实涨跌家数**：
+  `0 < pct < 1` 与 `-1 < pct < 0` 落在 `-1~1` 档，不计入正负档。
+- 「±1% 内」= `-1~1` 档，是 `-1% ≤ 涨跌幅 < 1%`，不是平盘（=0）。
+- 「涨幅≥10% / 跌幅≤-10%」= 边界档，含非涨跌停个股。
+
+真实涨跌家数（`pct > 0` / `pct < 0`）需后端 `/market/breadth` 额外返回
+`up_count` / `down_count`；后端补齐前，前端以档位命名避免误导。
 
 ### 代码补全规则
 
@@ -107,7 +120,26 @@ overlay 200 / modal 300 / toast 400`；面板内边距 12–16px，表格行高 
 ## 响应式
 
 ≥1920 三栏（KPI 一行 6 列）、1440 两栏、1280 两栏收紧、<1024 单栏；顶栏窄屏换行。
-截图见 `docs/screenshots/`。
+
+### 验证方式（截图不入库）
+
+UI 一改就过期，截图不提交。人工比对步骤：
+
+```bash
+# 后端（8010 避开 8000 占用；业务库指向临时目录，别写仓库 data/）
+cd backend
+QUANT_SOURCE_DB=C:/Users/qiaozhilaoge/orca/quant-data/quant.db \
+QUANT_BUSINESS_DB=<临时目录>/paper.db \
+  python -m uvicorn app.main:app --port 8010
+
+# 前端
+cd web
+VITE_API_TARGET=http://127.0.0.1:8010 npm run dev -- --port 5175
+```
+
+用 Playwright 无头 chromium 打开 `http://localhost:5175`，按 1440 / 1280 / 1920 三档宽度、
+深/浅两套主题各截一版，逐页人工比对信息层级与对比度。模拟盘需先往**临时**业务库写入
+演示账户：`python -m paper.demo --market-db <quant.db> --business-db <临时>/paper.db`。
 
 ## 对比度核验（WCAG AA，正文 ≥ 4.5:1）
 

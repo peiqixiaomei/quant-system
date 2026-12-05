@@ -46,12 +46,15 @@ function sumOf(names: readonly string[]): number {
 
 /**
  * KPI 直接读 11 档 buckets 的合计，不做分档计算。
- * 注意档位语义：'-1~1' 是 -1% ≤ 涨跌幅 < 1%，不是「平盘(=0)」；
- * '>=10' / '<=-10' 是「涨幅 ≥10% / 跌幅 ≤-10% 家数」，不等于涨跌停家数
- * （如 +10.5% 的非涨停也落在 >=10 档）。标签按档位事实命名。
+ * 注意档位语义：
+ *  - 正档合计是「涨幅 ≥1%」，负档合计是「跌幅 ≤-1%」，都不是全部涨/跌家数
+ *    （0<pct<1 与 -1<pct<0 落在 '-1~1' 档，不在正负档里）；
+ *  - '-1~1' 是 -1% ≤ 涨跌幅 < 1%，不是「平盘(=0)」；
+ *  - '>=10' / '<=-10' 是「涨幅 ≥10% / 跌幅 ≤-10% 家数」，不等于涨跌停家数。
+ * 全部按档位事实命名，不假装成真实涨跌家数。
  */
-const upCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 1)))
-const downCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === -1)))
+const gain1Plus = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 1)))
+const loss1Minus = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === -1)))
 const withinOnePct = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 0)))
 const gain10Plus = computed(() => buckets.value['>=10'] ?? 0)
 const loss10Minus = computed(() => buckets.value['<=-10'] ?? 0)
@@ -110,8 +113,8 @@ const breadthEmpty = computed(
       />
       <div v-else class="kpi-row">
         <Stat label="样本数" :value="fmtInt(sample)" />
-        <Stat label="上涨家数" :value="fmtInt(upCount)" color="up" />
-        <Stat label="下跌家数" :value="fmtInt(downCount)" color="down" />
+        <Stat label="涨幅≥1% 家数" :value="fmtInt(gain1Plus)" color="up" hint="正档合计" />
+        <Stat label="跌幅≤-1% 家数" :value="fmtInt(loss1Minus)" color="down" hint="负档合计" />
         <Stat label="±1% 内" :value="fmtInt(withinOnePct)" color="flat" hint="-1~1 档" />
         <Stat label="涨幅≥10%" :value="fmtInt(gain10Plus)" color="up" hint="含非涨停" />
         <Stat label="跌幅≤-10%" :value="fmtInt(loss10Minus)" color="down" hint="含非跌停" />
