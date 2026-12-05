@@ -14,15 +14,23 @@ from . import (
     four_equal,
     is_st,
     limit,
+    limit_crowding,
     ohlc,
     pct_consistency,
+    pool_calendar,
     pool_coverage,
+    pool_migration_fidelity,
+    pool_vs_daily_flags,
     price_volume,
 )
 
 # 注册顺序即报告顺序（覆盖率放最前，最该被一句话看到）
 CHECKS = [
     pool_coverage,
+    pool_migration_fidelity,
+    pool_calendar,
+    pool_vs_daily_flags,
+    limit_crowding,
     breadth,
     pct_consistency,
     limit,

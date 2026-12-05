@@ -159,7 +159,7 @@ def test_conclusion_partial_coverage_mentions_numbers(db_path):
     assert "可进入回测" not in line
     md = render_markdown(result)
     assert "2/4" in md and "50.0%" in md
-    assert "- 覆盖率：" in md
+    assert "- stock_daily 覆盖率：" in md
 
 
 def test_conclusion_with_error_mentions_numbers(db_path):

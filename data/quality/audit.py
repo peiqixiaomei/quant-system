@@ -84,23 +84,46 @@ def _coverage(result: AuditResult) -> dict | None:
     return None
 
 
+def _pool_table_coverage(result: AuditResult) -> dict[str, dict]:
+    for c in result.checks:
+        if c.id == "pool_calendar":
+            return c.metrics.get("code_coverage") or {}
+    return {}
+
+
+def _pool_table_note(result: AuditResult) -> str:
+    """池表不受 stock_daily 回填影响，结论里要分开说，别让读者以为它们也不可用。"""
+    cov = _pool_table_coverage(result)
+    if not cov:
+        return ""
+    parts = [f"{t} {m['covered']}/{m['pool_total']}（{m['coverage_rate'] * 100:.1f}%）"
+             for t, m in cov.items()]
+    return "；池表不受本次回填影响：" + "、".join(parts)
+
+
 def conclusion(result: AuditResult) -> str:
-    """结论必须同时反映一致性 ERROR 与股票池覆盖率，否则「可进入回测」是误导。"""
+    """结论必须同时反映一致性 ERROR 与股票池覆盖率，否则「可进入回测」是误导。
+
+    「覆盖不足仅限已覆盖样本」只挂在 stock_daily 上；limit_up_pool / fund_flow
+    等池表覆盖良好，需在结论里单独点明，避免读者误以为它们也不可用。
+    """
     counts = result.counts
     cov = _coverage(result)
     total = (cov or {}).get("pool_total") or 0
     covered = (cov or {}).get("covered") or 0
     rate = (cov or {}).get("coverage_rate") or 0.0
     coverage = f"{covered}/{total}（{rate * 100:.1f}%）"
+    table_note = _pool_table_note(result)
     if counts["ERROR"]:
         return (f"存在 {counts['ERROR']} 个 ERROR，不建议直接用于回测"
-                + (f"；当前股票池覆盖 {coverage}。" if total else "。"))
+                + (f"；当前 stock_daily 覆盖 {coverage}{table_note}。" if total else "。"))
     if not total:
-        return "无一致性 ERROR，但股票池覆盖率不可得，结论仅限已覆盖样本。"
+        return "无一致性 ERROR，但 stock_daily 覆盖率不可得，结论仅限已覆盖样本。"
     if covered >= total:
-        return f"可进入回测（无 ERROR，股票池覆盖 {coverage}）。"
-    return (f"无一致性 ERROR，但股票池仅覆盖 {coverage}，"
-            "本结论只对已覆盖样本成立，回填完成后必须复跑。")
+        return f"可进入回测（无 ERROR，stock_daily 覆盖 {coverage}）。"
+    return (f"无一致性 ERROR，但 stock_daily 仅覆盖 {coverage}，"
+            "本结论只对已覆盖样本成立，回填完成后必须复跑"
+            f"{table_note}。")
 
 
 def render_markdown(result: AuditResult) -> str:
@@ -109,8 +132,14 @@ def render_markdown(result: AuditResult) -> str:
     cov = _coverage(result)
     coverage_line = ""
     if cov:
-        coverage_line = (f"- 覆盖率：{cov['covered']}/{cov['pool_total']}"
+        coverage_line = (f"- stock_daily 覆盖率：{cov['covered']}/{cov['pool_total']}"
                          f"（{cov['coverage_rate'] * 100:.1f}%）")
+    table_cov = _pool_table_coverage(result)
+    table_line = ""
+    if table_cov:
+        table_line = "- 池表 code 覆盖：" + "、".join(
+            f"{t} {m['covered']}/{m['pool_total']}（{m['coverage_rate'] * 100:.1f}%）"
+            for t, m in table_cov.items())
     lines = [
         "# 数据质量巡检报告",
         "",
@@ -119,6 +148,7 @@ def render_markdown(result: AuditResult) -> str:
         f"- 范围：{scope.get('start') or '最早'} ~ {scope.get('end') or '最新'}",
         f"- 分级：ERROR {counts['ERROR']} / WARN {counts['WARN']} / INFO {counts['INFO']}",
         *([coverage_line] if coverage_line else []),
+        *([table_line] if table_line else []),
         f"- 结论：{conclusion(result)}",
         "",
         "| # | 检查 | 状态 | 问题数 | 摘要 |",
@@ -279,13 +309,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delisted-table", default=None, help="退市清单表名")
     ap.add_argument("--delist-period-file", default=None,
                     help="退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date）")
+    ap.add_argument("--legacy-db", default=None,
+                    help="旧库（只读），迁移无损交叉验证用；默认 app-market.db")
+    ap.add_argument("--legacy-table", default=None,
+                    help="旧库涨停池表名，默认 st_limit_stock")
     ap.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
     args = ap.parse_args(argv)
 
     ctx = Context(start=args.start, end=args.end, samples=args.samples,
                   partial=not args.no_partial,
                   delisted_db=args.delisted_db, delisted_table=args.delisted_table,
-                  delist_period_file=args.delist_period_file)
+                  delist_period_file=args.delist_period_file,
+                  legacy_db=args.legacy_db, legacy_table=args.legacy_table)
     result = run_audit(args.db, ctx)
     payload = result.as_dict()
 

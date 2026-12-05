@@ -34,22 +34,26 @@ python -m data.quality.audit --db ... --delist-period-file periods.csv
 
 退出码：存在 ERROR 返回 1，否则 0。`--json` 时 stdout 只输出 JSON。
 
-## 3. 检查项（12 项）
+## 3. 检查项（16 项）
 
 | # | id | 级别 | 说明 |
 | --- | --- | --- | --- |
 | 1 | `pool_coverage` | INFO/WARN | stock_meta 股票池 vs stock_daily 已覆盖 code；按交易所/板块拆分，给未覆盖样本 |
-| 2 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
-| 3 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
-| 4 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌 / 退市整理期） |
-| 5 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
-| 6 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
-| 7 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
-| 8 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
-| 9 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
-| 10 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
-| 11 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
-| 12 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
+| 2 | `pool_migration_fidelity` | ERROR/INFO | 迁移无损交叉验证：limit_up_pool vs 旧库 st_limit_stock（zt→up/dt→down/zb→break） |
+| 3 | `pool_calendar` | ERROR/WARN/INFO | 池表日期差集（按年）、board_count 语义、字段可用性、池表 code 覆盖 |
+| 4 | `pool_vs_daily_flags` | INFO/WARN | G10：涨停池与日线涨跌停标记的口径独立性（只比已覆盖交集） |
+| 5 | `limit_crowding` | WARN | 涨停拥挤度：单日 up>300 或（up>=100 且二板+占比>0.5） |
+| 6 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
+| 7 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
+| 8 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌 / 退市整理期） |
+| 9 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
+| 10 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
+| 11 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
+| 12 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
+| 13 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
+| 14 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
+| 15 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
+| 16 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
 
 每个问题都带 `impact`（rows/codes/days）与 `samples`（前 N 条原始行）。**没有样本的问题不上报**。
 
@@ -57,11 +61,13 @@ python -m data.quality.audit --db ... --delist-period-file periods.csv
 
 读者只看结论行，所以覆盖率数字写进同一句：
 
-- 有 ERROR → `存在 N 个 ERROR，不建议直接用于回测；当前股票池覆盖 x/y（z%）。`
-- 无 ERROR 但覆盖不足 → `无一致性 ERROR，但股票池仅覆盖 x/y（z%），本结论只对已覆盖样本成立，回填完成后必须复跑。`
-- 无 ERROR 且覆盖 100% → `可进入回测（无 ERROR，股票池覆盖 x/y）。`
+- 有 ERROR → `存在 N 个 ERROR，不建议直接用于回测；当前 stock_daily 覆盖 x/y（z%）；池表不受本次回填影响：…。`
+- 无 ERROR 但覆盖不足 → `无一致性 ERROR，但 stock_daily 仅覆盖 x/y（z%），本结论只对已覆盖样本成立，回填完成后必须复跑；池表不受本次回填影响：…。`
+- 无 ERROR 且覆盖 100% → `可进入回测（无 ERROR，stock_daily 覆盖 x/y）。`
 
-数字动态取自 `pool_coverage` 的 metrics，不写死。
+数字动态取自 `pool_coverage` 与 `pool_calendar.code_coverage` 的 metrics，不写死。
+「覆盖不足仅限已覆盖样本」只挂在 stock_daily 上；limit_up_pool / fund_flow 等池表
+覆盖良好（实测 93.0% / 98.2%），必须在结论里单独点明，避免读者误以为它们也不可用。
 
 ### 3.2 退市整理期：作已知条件，不放宽阈值
 
@@ -101,31 +107,42 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 每次快照存 JSON，`--diff previous`（默认）按 `fingerprint = check_id|kind|entity` 对比上一次：
 `added` / `resolved` / `persisting`，写 `.diff.md`。不建库表，历史即 `reports/` 下的 JSON 文件。
 
-## 8. 真实库巡检结果（2026-12-05 22:25，回填进行中）
+## 8. 真实库巡检结果（2026-12-05 23:55，回填进行中）
 
-`ERROR 0 / WARN 3 / INFO 3`（`reports/audit_20261205_222516.*`）：
+`ERROR 0 / WARN 4 / INFO 9`（`reports/audit_20261205_235528.*`）：
 
 **结论行原文**：
 
-> 无一致性 ERROR，但股票池仅覆盖 1014/5327（19.0%），本结论只对已覆盖样本成立，回填完成后必须复跑。
-
-**pool_coverage 指标**：池 5327 只、覆盖 1014、缺 4313、覆盖率 19.0%；
-按交易所 SH 2363→5（0.2%）、SZ 2964→1009（34.0%）；
-按板块 主板 3279→1011（30.8%）、创业板 1428→2（0.1%）、科创板 620→1（0.2%）。
+> 无一致性 ERROR，但 stock_daily 仅覆盖 1235/5327（23.2%），本结论只对已覆盖样本成立，回填完成后必须复跑；池表不受本次回填影响：limit_up_pool 4953/5327（93.0%）、fund_flow 5229/5327（98.2%）、lhb_seat 661/5327（12.4%）。
 
 | 级别 | 检查/类型 | 影响面 | 结论 |
 | --- | --- | --- | --- |
-| INFO | `pool_coverage/pool_uncovered` | 4313/5327 未覆盖 | 回填未完成，降级 INFO，数字必须报出 |
-| WARN | `limit_flags/pct_beyond_st_band` | 307 行 | 命中退市整理期降级 0 行、仍 WARN 307 行；未提供清单，无法确认 |
-| INFO | `limit_flags/resume_after_suspension` | 8 行 | 长期停牌复牌首日，属真实行情 |
+| INFO | `pool_coverage/pool_uncovered` | stock_daily 覆盖 1235/5327 | 回填未完成，降级 INFO，数字必须报出 |
+| INFO | `pool_migration_fidelity/migration_dedup_merge` | 203 条 | 主键去重 + 优先级合并，符合迁移规则 |
+| INFO | `pool_migration_fidelity/migration_source_gap_day` | 130 条（2026-12-03：up 88/down 15/break 27） | 源库整日无数据，来自新采集，非迁移丢失 |
+| INFO | `pool_calendar/pool_missing_days` | limit_up_pool 缺 29 天（2023:26、2026:3）、fund_flow 缺 1 天 | 源端缺失，非迁移丢失 |
+| INFO | `pool_calendar/table_insufficient` | sector_daily rank/up_count/down_count 全 NULL、amount 2371/98634；lhb_seat 仅 25 天 | 不足以支撑板块/龙虎榜结论 |
+| INFO | `pool_vs_daily_flags/pool_vs_daily_caliber` | 交集 35,038 对 / 1203 只；涨停分歧 4.8%、跌停 12.3% | 口径独立，不反推 |
+| WARN | `limit_crowding/limit_up_crowded` | 4 天（516/372/417/226） | 已人工核对为真实行情 |
+| WARN | `limit_flags/pct_beyond_st_band` | 507 行 | 降级 0 行、仍 WARN 507 行；未提供清单，无法确认 |
+| INFO | `limit_flags/resume_after_suspension` | 9 行 | 长期停牌复牌首日，属真实行情 |
 | WARN | `adj_factor/adj_missing` | 4 行 / 3 只 | 无法还原不复权价 |
-| WARN | `adj_factor/adj_jump` | 2 处 / 2 只 | 需人工确认是否对应除权 |
+| WARN | `adj_factor/adj_jump` | 3 处 | 需人工确认是否对应除权 |
 | INFO | `delisted_coverage/delisted_list_unavailable` | — | 退市清单不可得，待回填后可查 |
 
-**无发现的检查项（如实报）**：breadth（1496 天全合规）、pct_chg 一致性（1,422,626 行 0 违规）、
-涨跌停标记与价格（0 处不符）、OHLC（1,422,626 行 0 违规）、amount/volume 量级（0 违规，4 行因缺 adj 跳过）、
-四值全等（5179 行全为一字板，0 可疑）、交易日历（参照 837 天，0 缺失、0 周末数据）、
-as_of（5 表 100% 覆盖、0 倒挂）、is_st（100% 填充、0 全 NULL、0 域错误、0 meta 矛盾）。
+**迁移无损交叉验证（三方向闭合，真丢失 0）**：
+
+| 类型 | 源库 | 池 | src_only | pool_only | 交集 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| up | 37766 | 37854 | 0 | 88 | 37766 |
+| down | 15777 | 15792 | 0 | 15 | 15777 |
+| break | 41054 | 40878 | 203（全部同日有 zt/dt） | 27 | 40851 |
+
+**无发现的检查项（如实报）**：breadth（1496 天全合规）、pct_chg 一致性（0 违规）、
+涨跌停标记与价格（0 处不符）、OHLC（0 违规）、amount/volume 量级（0 违规，4 行因缺 adj 跳过）、
+四值全等（全为一字板，0 可疑）、交易日历（0 缺失、0 周末数据）、
+as_of（5 表 100% 覆盖、0 倒挂）、is_st（100% 填充、0 全 NULL、0 域错误、0 meta 矛盾）、
+board_count 语义（0 违反）。
 
 ## 9. 测试
 

@@ -96,6 +96,9 @@ class Context:
     delisted_table: str | None = None
     # 可选的退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date），只读本地文件
     delist_period_file: str | None = None
+    # 旧库（只读）：迁移无损交叉验证用，默认 D:/codefile/.../app-market.db:st_limit_stock
+    legacy_db: str | None = None
+    legacy_table: str | None = None
 
     def where(self, date_col: str = "trade_date") -> tuple[str, tuple]:
         clauses, args = [], []
