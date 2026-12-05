@@ -9,6 +9,7 @@ from datetime import date as Date
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
+from . import business
 from . import db
 from .buckets import BUCKETS, histogram
 from . import signals_api
@@ -109,3 +110,43 @@ def signals_run(id: str, body: SignalRunRequest):
     except signals_api.SignalError as exc:
         raise HTTPException(422, f"signal error: {exc}")
     return data
+
+
+# ---------------------------------------------------------------- /backtest
+class BacktestRunRequest(BaseModel):
+    """POST /backtest/runs 请求体：只接受已算好的 metrics 落库，不真跑回测。"""
+
+    signal_id: str = Field(..., description="信号 id")
+    params: dict = Field(default_factory=dict, description="信号参数快照")
+    data_version: str = Field(..., description="数据版本指纹（DataStore.version 的 sha256 等）")
+    metrics: dict = Field(..., description="engine.report run.json 的 metrics 字段")
+
+
+def _business_db() -> str | None:
+    """业务库路径；None 表示用 paper.store 默认路径（QUANT_BUSINESS_DB/data/paper.db）。"""
+    return os.environ.get("QUANT_BUSINESS_DB") or None
+
+
+@app.post("/backtest/runs")
+def backtest_create(body: BacktestRunRequest):
+    return business.create_backtest_run(
+        body.signal_id, body.params, body.data_version, body.metrics,
+        db_path=_business_db(),
+    )
+
+
+@app.get("/backtest/runs/{runId}")
+def backtest_get(runId: str):
+    try:
+        return business.get_backtest_run(runId, db_path=_business_db())
+    except business.RunNotFound:
+        raise HTTPException(404, f"unknown run: {runId}")
+
+
+# ---------------------------------------------------------------- /paper
+@app.get("/paper/accounts/{id}/orders")
+def paper_account_orders(id: str):
+    try:
+        return business.account_orders(id, db_path=_business_db())
+    except business.UnknownAccount:
+        raise HTTPException(404, f"unknown account: {id}")

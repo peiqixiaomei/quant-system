@@ -1,7 +1,8 @@
-# backend（T4 竖切 + T10 信号接口 · B5）
+# backend（T4 竖切 + T10 信号接口 + T16 模拟盘/回测记录 · B5）
 
 接口：`GET /health`、`GET /market/daily`、`GET /market/breadth`、
-`GET /signals`、`POST /signals/{id}/run`。
+`GET /signals`、`POST /signals/{id}/run`、`GET /paper/accounts/{id}/orders`、
+`POST /backtest/runs`、`GET /backtest/runs/{runId}`。
 契约：`contracts/openapi.yaml`；表结构：`contracts/db-schema.sql`。
 
 ## 结构
@@ -46,6 +47,24 @@ SQLite 库（`signals.view` 只接受 sqlite3），DuckDB 目标库不参与信�
 库内缺所需数据（如 `limit_up_pool` 为空）时返回 200 + 空 `results` +
 `status=no_data` / `meta.reason`，不返回 500。
 
+## 模拟盘 / 回测记录接口（T16）
+
+业务表（`paper_account`/`paper_order`/`paper_position`/`backtest_run`）与行情表分离，
+落 `paper.store` 管理的 SQLite 业务库：`QUANT_BUSINESS_DB`（默认 `data/paper.db`，
+不入 git）。账本逻辑全部在 `paper/`，后端只做薄适配（`backend/app/business.py`）。
+
+- `GET /paper/accounts/{id}/orders`：`{account, orders, trades, positions}`；未知账户 404。
+- `POST /backtest/runs`：请求体 `{signal_id, params, data_version, metrics}`，把**已算好的**
+  metrics 落 `backtest_run`，返回 `{run_id, ...}`。`metrics` 结构同 `engine.report` 的
+  run.json。
+- `GET /backtest/runs/{runId}`：查结果；未知 run 404。
+
+**为什么 `POST /backtest/runs` 不真跑回测**：一次全量回测要几分钟（`engine.report`
+跑 4 信号 × 2 持有期 × 9 窗口），同步 HTTP 请求会超时、且把重计算塞进 API 进程。
+因此后端只做**回测结果登记与查询**，重计算留在 CLI（`python -m engine.report`，见
+`engine/docs/backtest-report.md`），API 只持久化其 JSON 产物。这样接口契约（建记录 +
+查结果）不变，又不复制回测逻辑、不阻塞服务。
+
 ## 启动
 
 ```powershell
@@ -79,6 +98,15 @@ curl -X POST "http://127.0.0.1:8000/signals/longtou_shouyin/run" \
 curl -X POST "http://127.0.0.1:8000/signals/longtou_shouyin/run" \
   -H "Content-Type: application/json" \
   -d '{"date":"2026-12-04","params":{"scope":"all"}}'
+
+# 模拟盘账户委托/成交/持仓（未知账户 404）
+curl "http://127.0.0.1:8000/paper/accounts/acc_xxx/orders"
+
+# 回测记录：登记已算好的 metrics，再按 runId 查
+curl -X POST "http://127.0.0.1:8000/backtest/runs" \
+  -H "Content-Type: application/json" \
+  -d '{"signal_id":"longtou_shouyin","params":{"min_streak":3},"data_version":"sha256:...","metrics":{"annualized_return":-0.44}}'
+curl "http://127.0.0.1:8000/backtest/runs/run_xxx"
 ```
 
 运行信号前建议指定 canonical 库与可选补口库：
