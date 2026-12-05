@@ -49,16 +49,28 @@ def market_daily(
 
 @app.get("/market/breadth")
 def market_breadth(date: str = Query(..., description="交易日 YYYY-MM-DD")):
-    vals = db.pct_chgs(date)
+    all_vals = db.pct_chg_values(date)
+    vals = [v for v in all_vals if v is not None]
     if not vals:
         raise HTTPException(404, f"no data for {date}")
     buckets = histogram(vals)
+    up_count = sum(1 for v in vals if v > 0)
+    down_count = sum(1 for v in vals if v < 0)
+    flat_count = sum(1 for v in vals if v == 0)
+    null_count = len(all_vals) - len(vals)
     return {
         "date": date,
         "sample": len(vals),
         "source": db.SOURCE,
         "buckets": buckets,
         "sum_matches_sample": sum(buckets.values()) == len(vals),
+        # 真实涨跌家数（口径：>0 / <0 / =0），与 11 档分档互不影响。
+        # 自洽：up_count + down_count + flat_count == sample；
+        # 再加 null_count（pct_chg IS NULL）== 当日全部行数。
+        "up_count": up_count,
+        "down_count": down_count,
+        "flat_count": flat_count,
+        "null_count": null_count,
     }
 
 

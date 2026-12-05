@@ -86,7 +86,7 @@ curl "http://127.0.0.1:8000/health"
 curl "http://127.0.0.1:8000/market/daily?code=600000.SH"
 curl "http://127.0.0.1:8000/market/daily?code=600000.SH&start=2026-12-01&end=2026-12-31"
 
-# 涨跌分布：11 档，sum_matches_sample 由实算得出
+# 涨跌分布：11 档 + 真实涨跌家数（up/down/flat/null），sum_matches_sample 由实算得出
 curl "http://127.0.0.1:8000/market/breadth?date=2026-12-04"
 
 # 信号列表：返回 Signal[]（id/name/status/version/params/disclaimer）
@@ -129,6 +129,23 @@ $env:QUANT_AUX_DB="D:/codefile/Codex/ai-hub/backend/data/app-market.db"  # 可�
 200 + `count=0` + `source=missing`，不建库不写库。参数：`date` / `start` / `end`
 （YYYY-MM-DD，非法 422）、`rule_id`、`symbol`、`limit`。
 响应 schema 待升契约，详见 `alerts/README.md`「待升契约」。
+
+## 涨跌家数（/market/breadth 新增字段）
+
+`GET /market/breadth` 在原有 11 档 `buckets` 之外，新增四个字段，给前端 KPI 用
+**真实 >0 / <0 / =0 计数**（不是「涨超 1% 的家数」）：
+
+- `up_count`：`pct_chg > 0` 的只数
+- `down_count`：`pct_chg < 0` 的只数
+- `flat_count`：`pct_chg = 0` 的只数
+- `null_count`：`pct_chg IS NULL` 的只数（不计入 `sample`，也不进任何一档）
+
+口径：`up_count + down_count + flat_count == sample`，再加 `null_count` 等于当日
+`stock_daily` 全部行数。`sample`、`buckets`、`sum_matches_sample` 语义不变；11 档仍把
+`0~1` 与 `-1~0` 归入「-1~1」档，所以**旧「正档合计」会小于 `up_count`**。
+
+**契约待补**：`contracts/openapi.yaml` 目前只定义 `buckets`，上述四字段为 v0.4 待补，
+本次实现先行，不改 `contracts/**`。
 
 ## 自检
 
