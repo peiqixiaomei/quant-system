@@ -34,26 +34,28 @@ python -m data.quality.audit --db ... --delist-period-file periods.csv
 
 退出码：存在 ERROR 返回 1，否则 0。`--json` 时 stdout 只输出 JSON。
 
-## 3. 检查项（16 项）
+## 3. 检查项（18 项）
 
 | # | id | 级别 | 说明 |
 | --- | --- | --- | --- |
 | 1 | `pool_coverage` | INFO/WARN | stock_meta 股票池 vs stock_daily 已覆盖 code；按交易所/板块拆分，给未覆盖样本 |
 | 2 | `pool_migration_fidelity` | ERROR/INFO | 迁移无损交叉验证：limit_up_pool vs 旧库 st_limit_stock（zt→up/dt→down/zb→break） |
-| 3 | `pool_calendar` | ERROR/WARN/INFO | 池表日期差集（按年）、board_count 语义、字段可用性、池表 code 覆盖 |
-| 4 | `pool_vs_daily_flags` | INFO/WARN | G10：涨停池与日线涨跌停标记的口径独立性（只比已覆盖交集） |
-| 5 | `limit_crowding` | WARN | 涨停拥挤度：单日 up>300 或（up>=100 且二板+占比>0.5） |
-| 6 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
-| 7 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
-| 8 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌 / 退市整理期） |
-| 9 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
-| 10 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
-| 11 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
-| 12 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
-| 13 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
-| 14 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
-| 15 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
-| 16 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
+| 3 | `source_row_fidelity` | ERROR/INFO | canonical stock_daily vs 旧库 st_stock_daily 逐行覆盖比对 |
+| 4 | `pool_calendar` | ERROR/WARN/INFO | 池表日期差集（按年）、board_count 语义、字段可用性、池表 code 覆盖 |
+| 5 | `pool_vs_daily_flags` | INFO/WARN | G10：涨停池与日线涨跌停标记的口径独立性（只比已覆盖交集） |
+| 6 | `limit_crowding` | WARN | 涨停拥挤度：单日 up>300 或（up>=100 且二板+占比>0.5） |
+| 7 | `breadth_11buckets` | ERROR/WARN | 逐日 11 档涨跌幅分布合计是否等于当日有效行数；pct_chg 不可解析单列 |
+| 8 | `pct_chg_consistency` | ERROR | `|(close/pre_close-1)*100 - pct_chg| > 0.05pp` |
+| 9 | `pre_close_chain` | ERROR/INFO | pre_close 是否等于上一交易日 close（复权按因子换算）+ 链式涨幅自洽 |
+| 10 | `limit_flags` | ERROR/WARN/INFO | 涨跌停标记 vs 价格、越界（非 ST / ST / 复牌 / 退市整理期） |
+| 11 | `ohlc_relation` | ERROR | `high < max(open,close)`、`low > min(open,close)`、`high < low`、非正价 |
+| 12 | `price_volume` | ERROR | `amount/volume` 与不复权价（`close/adj_factor`）量级/区间一致性 |
+| 13 | `four_equal` | WARN | OHLC 四值全等且有成交量、又不在任何板别涨跌停价上 |
+| 14 | `adj_factor` | ERROR/WARN | 缺失/非正、递减、单日跳变 >2x 或 <0.5x、同日多值 |
+| 15 | `trade_calendar` | ERROR/WARN | 参照表有、stock_daily 缺的交易日；周末数据 |
+| 16 | `as_of` | ERROR/WARN | 5 张契约表 as_of 缺失/早于 trade_date/早于收盘/超 30 天未更新 |
+| 17 | `is_st` | ERROR/WARN | 逐日 is_st 填充率、全 NULL 股票、部分覆盖、域错误、与 stock_meta 矛盾 |
+| 18 | `delisted_coverage` | INFO/WARN | 退市股票是否被 stock_daily 覆盖（幸存者偏差） |
 
 每个问题都带 `impact`（rows/codes/days）与 `samples`（前 N 条原始行）。**没有样本的问题不上报**。
 
@@ -107,7 +109,28 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 每次快照存 JSON，`--diff previous`（默认）按 `fingerprint = check_id|kind|entity` 对比上一次：
 `added` / `resolved` / `persisting`，写 `.diff.md`。不建库表，历史即 `reports/` 下的 JSON 文件。
 
-## 8. 真实库巡检结果（2026-12-05 23:55，回填进行中）
+## 8. 真实库巡检结果（2026-12-06 00:22，回填进行中）
+
+`ERROR 3 / WARN 4 / INFO 11`（`reports/audit_20261206_002215.*`）：
+
+**结论行原文**：
+
+> 存在 3 个 ERROR，不建议直接用于回测；当前 stock_daily 覆盖 1309/5327（24.6%）；池表不受本次回填影响：limit_up_pool 4953/5327（93.0%）、fund_flow 5229/5327（98.2%）、lhb_seat 661/5327（12.4%）。
+
+**ERROR 明细（这正是巡检该起的作用——ERROR 0 只代表检查项没覆盖到那层）**：
+
+| 检查/类型 | 行数 | 样本 |
+| --- | ---: | --- |
+| `pre_close_chain/pre_close_broken` | 3 | 000981.SZ 2022-02-25（prev 2.10→pre 1.26）、002546.SZ 2022-03-31（4.0499→3.9433）、002759.SZ 2022-03-29（prev 26.7477→pre 26.3837） |
+| `pre_close_chain/chain_pct_mismatch` | 4 | 上述 3 行 + 002087.SZ 2024-06-14（缺 06-13 致链式 −5.88% 而 pct_chg 0） |
+| `source_row_fidelity/source_row_missing` | 1 | 002087.SZ 2024-06-13（旧库 close 0.16，canonical 整行缺失） |
+
+**pre_close_chain 指标**：检查 1,858,649 行；断链 3、链式矛盾 4、prev_adj NULL 不可判定 4、
+adj 切换日换算成立 5,284、长停牌 gap>10 天 0。
+**source_row_fidelity 指标**：canonical 1,858,463 行 / 1309 只；旧库 1,054,175 行；
+源有而 canonical 无 1 行；canonical 有而旧库无 804,289 行（2020-2021 旧数据段，INFO）。
+
+## 9. 历史结果（2026-12-05 23:55，回填进行中）
 
 `ERROR 0 / WARN 4 / INFO 9`（`reports/audit_20261205_235528.*`）：
 
@@ -144,7 +167,7 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 as_of（5 表 100% 覆盖、0 倒挂）、is_st（100% 填充、0 全 NULL、0 域错误、0 meta 矛盾）、
 board_count 语义（0 违反）。
 
-## 9. 测试
+## 10. 测试
 
 `tests/data/quality/` 每个检查都造「合规」「不合规」两种数据；另为 `data/quality/report.py` 补了 8 个测试。
 

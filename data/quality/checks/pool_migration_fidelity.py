@@ -96,7 +96,10 @@ def run(con, ctx: Context) -> CheckResult:
     if not con.execute("SELECT 1 FROM limit_up_pool LIMIT 1").fetchone():
         res.skipped = "limit_up_pool 为空，无可交叉验证的迁移结果"
         return res
-    legacy_db = ctx.legacy_db or DEFAULT_LEGACY_DB
+    if not ctx.legacy_db:
+        res.skipped = "未指定 --legacy-db，跳过迁移交叉验证"
+        return res
+    legacy_db = ctx.legacy_db
     legacy_table = ctx.legacy_table or DEFAULT_LEGACY_TABLE
     loaded = _load_legacy(legacy_db, legacy_table)
     if loaded is None:

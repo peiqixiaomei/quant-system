@@ -19,9 +19,12 @@ from .conftest import insert_rows, stock_row
 
 
 def _clean(con):
+    # pre_close 必须等于上一交易日 close，否则 pre_close_chain 会报断链
     insert_rows(con, [
-        stock_row(code="000001.SZ", trade_date="2026-12-01", adj_factor=1.0),
-        stock_row(code="000001.SZ", trade_date="2026-12-02", adj_factor=1.0),
+        stock_row(code="000001.SZ", trade_date="2026-12-01", close=10.0,
+                  pre_close=9.9, adj_factor=1.0),
+        stock_row(code="000001.SZ", trade_date="2026-12-02", close=10.1,
+                  pre_close=10.0, adj_factor=1.0),
     ])
 
 
@@ -82,7 +85,7 @@ def test_cli_exit_code_and_no_save(db_path, capsys):
     con = make_con(db_path.parent)
     insert_rows(con, [stock_row(close=10.0, pre_close=9.8, pct_chg=8.0)])
     con.close()
-    code = main(["--db", str(db_path), "--no-save", "--json"])
+    code = main(["--db", str(db_path), "--legacy-db", "", "--no-save", "--json"])
     assert code == 1
     out = json.loads(capsys.readouterr().out)
     assert out["counts"]["ERROR"] >= 1
@@ -93,7 +96,7 @@ def test_cli_clean_returns_zero(db_path, capsys):
     con = make_con(db_path.parent)
     _clean(con)
     con.close()
-    code = main(["--db", str(db_path), "--no-save", "--json"])
+    code = main(["--db", str(db_path), "--legacy-db", "", "--no-save", "--json"])
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert out["overall_ok"] is True
@@ -105,7 +108,7 @@ def test_cli_writes_snapshot_files(db_path, tmp_path):
     _clean(con)
     con.close()
     out = tmp_path / "reports"
-    main(["--db", str(db_path), "--out", str(out), "--json"])
+    main(["--db", str(db_path), "--legacy-db", "", "--out", str(out), "--json"])
     jsons = list(out.glob("audit_*.json"))
     mds = [p for p in out.glob("audit_*.md") if ".diff." not in p.name]
     assert len(jsons) == 1 and len(mds) == 1

@@ -27,6 +27,7 @@ from data.quality.checks import CHECKS
 from data.quality.checks.base import CheckResult, Context, connect_ro
 
 DEFAULT_OUT = Path(__file__).resolve().parent / "reports"
+DEFAULT_LEGACY_DB = "D:/codefile/Codex/ai-hub/backend/data/app-market.db"
 
 
 @dataclass
@@ -309,10 +310,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delisted-table", default=None, help="退市清单表名")
     ap.add_argument("--delist-period-file", default=None,
                     help="退市整理期区间清单（本地 JSON/CSV：code,start_date,end_date）")
-    ap.add_argument("--legacy-db", default=None,
-                    help="旧库（只读），迁移无损交叉验证用；默认 app-market.db")
+    ap.add_argument("--legacy-db", default=DEFAULT_LEGACY_DB,
+                    help=f"旧库（只读），迁移/逐行比对用；默认 {DEFAULT_LEGACY_DB}")
     ap.add_argument("--legacy-table", default=None,
                     help="旧库涨停池表名，默认 st_limit_stock")
+    ap.add_argument("--legacy-table-stock-daily", default=None,
+                    help="旧库日线表名，默认 st_stock_daily")
     ap.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
     args = ap.parse_args(argv)
 
@@ -320,7 +323,8 @@ def main(argv: list[str] | None = None) -> int:
                   partial=not args.no_partial,
                   delisted_db=args.delisted_db, delisted_table=args.delisted_table,
                   delist_period_file=args.delist_period_file,
-                  legacy_db=args.legacy_db, legacy_table=args.legacy_table)
+                  legacy_db=args.legacy_db, legacy_table=args.legacy_table,
+                  legacy_table_stock_daily=args.legacy_table_stock_daily)
     result = run_audit(args.db, ctx)
     payload = result.as_dict()
 

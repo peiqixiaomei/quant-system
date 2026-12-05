@@ -99,6 +99,8 @@ class Context:
     # 旧库（只读）：迁移无损交叉验证用，默认 D:/codefile/.../app-market.db:st_limit_stock
     legacy_db: str | None = None
     legacy_table: str | None = None
+    # 旧库日线表（source_row_fidelity 用），默认 st_stock_daily
+    legacy_table_stock_daily: str | None = None
 
     def where(self, date_col: str = "trade_date") -> tuple[str, tuple]:
         clauses, args = [], []

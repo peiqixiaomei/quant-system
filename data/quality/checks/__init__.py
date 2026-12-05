@@ -21,18 +21,22 @@ from . import (
     pool_coverage,
     pool_migration_fidelity,
     pool_vs_daily_flags,
+    pre_close_chain,
     price_volume,
+    source_row_fidelity,
 )
 
 # 注册顺序即报告顺序（覆盖率放最前，最该被一句话看到）
 CHECKS = [
     pool_coverage,
     pool_migration_fidelity,
+    source_row_fidelity,
     pool_calendar,
     pool_vs_daily_flags,
     limit_crowding,
     breadth,
     pct_consistency,
+    pre_close_chain,
     limit,
     ohlc,
     price_volume,
