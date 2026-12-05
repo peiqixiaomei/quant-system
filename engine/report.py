@@ -284,6 +284,7 @@ def _summarize_evidence(
             mt,
             {
                 "fragile_params": sig["parameter"]["fragile_params"],
+                "base": sig["parameter"]["base"],
                 "time": sig["time"],
                 "starts": sig["starts"],
             },
@@ -646,11 +647,16 @@ def _render_param_table(a, p: dict) -> None:
     a("")
     if p["fragile_params"]:
         a(
-            f"脆弱参数：**{', '.join(p['fragile_params'])}** —— 小幅移动即导致年化变化超过"
-            "基准绝对值的 50%，属于过拟合信号。"
+            f"脆弱参数：**{', '.join(p['fragile_params'])}** —— 小幅移动即把正收益打到"
+            "非正，属于过拟合信号。"
+        )
+    elif p["base"] is not None and p["base"] <= 0:
+        a(
+            "基准年化本身为负，所有扰动后仍为负；不存在「小幅移动就从正转负」的参数断裂，"
+            "但也没有可被扰动摧毁的正 alpha。"
         )
     else:
-        a("所有单参数 ±20% 扰动后年化变化均未超过基准绝对值的 50%，参数面较平稳。")
+        a("所有单参数 ±20% 扰动后年化均保持为正，参数面较平稳。")
     a("")
 
 

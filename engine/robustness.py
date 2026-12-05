@@ -103,6 +103,8 @@ def parameter_robustness(
                 "error": error,
             }
         )
+    # 只有「从正收益被扰动到非正」才算过拟合断裂；负基准下再变得更负不是
+    # 参数脆弱，而是策略本来就没有 alpha。成本敏感性与多重检验另行判断。
     fragile = [
         row["param"]
         for row in rows
@@ -110,7 +112,8 @@ def parameter_robustness(
         and (
             row["error"] is not None
             or row["change"] is None
-            or abs(row["change"]) > abs(base_value or 0.0) * 0.5
+            or (base_value is not None and base_value > 0
+                and row["metric"] is not None and row["metric"] <= 0)
         )
     ]
     return {
@@ -119,6 +122,7 @@ def parameter_robustness(
         "base": base_value,
         "rows": rows,
         "fragile_params": sorted(set(fragile)),
+        "breaks_positive": sorted(set(fragile)),
         "max_abs_change": max(
             (abs(r["change"]) for r in rows if r["change"] is not None),
             default=0.0,

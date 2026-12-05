@@ -159,7 +159,10 @@ def _score_robustness(
     fragile = robustness.get("fragile_params") or []
     if not fragile:
         score += 1
-        notes.append("参数扰动无脆弱项")
+        if robustness.get("base") is not None and robustness["base"] <= 0:
+            notes.append("参数扰动无「由正转负」断裂（但基准本身为负）")
+        else:
+            notes.append("参数扰动无脆弱项")
     else:
         notes.append(f"脆弱参数: {', '.join(fragile)}")
     time = robustness.get("time") or {}
