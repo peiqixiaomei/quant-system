@@ -76,6 +76,18 @@ def multiple_testing_for_results(
     mt["p_value_side"] = "two-sided"
     mt["tested_n"] = len(results)
     mt["expected_false_positives"] = round(len(results) * alpha, 6)
+    mt["expected_false_positives_note"] = (
+        "m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，"
+        "不是 7 个拒绝里约有 0.5 个是错的"
+    )
+    mt["dependence"] = {
+        "assumption": "approximate",
+        "reason": (
+            "10 个配置高度相关（同一份数据、同一信号族的嵌套参数），"
+            "BH 只在独立或 PRDS 下严格控 FDR，因此 BH 结果视为近似"
+        ),
+        "safe_rule": "Bonferroni 在任意相关结构下都有效；两者都拒绝才认定为真",
+    }
     return mt
 
 
@@ -151,44 +163,93 @@ def _score_significance(result: dict, mt: dict) -> tuple[int, str]:
     return 0, f"原始 p={raw_p:.4g}，BH 校正后 p={bh_p:.4g}（不显著）"
 
 
+def _direction(result: dict, robustness: dict) -> int:
+    """结论的方向：主表年化超额的符号（+1 跑赢、-1 跑输、0 无法判断）。"""
+    ann = (result.get("excess") or {}).get("annual_return")
+    if ann is None:
+        ann = robustness.get("base")
+    if ann is None:
+        return 0
+    return 1 if ann > 0 else (-1 if ann < 0 else 0)
+
+
+def _same_side(values: Sequence[float | None], direction: int) -> bool:
+    """所有值都非空、非零且与 direction 同号。"""
+    if direction == 0:
+        return False
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return False
+    return all(v != 0 and (v > 0) == (direction > 0) for v in vals)
+
+
 def _score_robustness(
-    robustness: dict, random_bench: dict | None, cost: dict | None
+    robustness: dict, random_bench: dict | None, cost: dict | None, direction: int = 0
 ) -> tuple[int, str]:
+    """稳健性 0-3：证据是否一致地支持**同一方向**的结论，而不是策略是否赚钱。
+
+    低分表示「证据自相矛盾、无法判断」，不是「策略差」。一个全负但处处一致
+    的配置同样可以拿满分，因为「信号无效」这个结论本身是可靠的。
+    """
     score = 0
     notes = []
+    word = {1: "正", -1: "负", 0: "零"}.get(direction, "零")
+
+    rows = robustness.get("rows") or []
+    metrics = [r.get("metric") for r in rows if r.get("param") != "base"]
     fragile = robustness.get("fragile_params") or []
-    if not fragile:
+    if fragile:
+        notes.append(f"参数扰动出现方向反转: {', '.join(fragile)}")
+    elif metrics and _same_side(metrics, direction):
         score += 1
-        if robustness.get("base") is not None and robustness["base"] <= 0:
-            notes.append("参数扰动无「由正转负」断裂（但基准本身为负）")
-        else:
-            notes.append("参数扰动无脆弱项")
+        notes.append(f"参数扰动 {len(metrics)} 项全部保持为{word}")
+    elif metrics:
+        flipped = sum(1 for m in metrics if not _same_side([m], direction))
+        notes.append(f"参数扰动有 {flipped} 项方向反转")
     else:
-        notes.append(f"脆弱参数: {', '.join(fragile)}")
-    time = robustness.get("time") or {}
-    share = time.get("best_year_share_of_gain")
-    if share is not None and share <= 0.6 and time.get("positive_years", 0) >= 2:
+        notes.append("无参数扰动数据")
+
+    years = (robustness.get("time") or {}).get("years") or []
+    year_returns = [y.get("return") for y in years]
+    if _same_side(year_returns, direction):
         score += 1
-        notes.append(f"收益未过度集中（最好年份占 {share:.0%}）")
-    elif share is not None:
-        notes.append(f"收益集中（最好年份占 {share:.0%}）")
-    starts = robustness.get("starts") or {}
-    if starts.get("n") and starts.get("positive") is not None:
-        if starts["positive"] == starts["n"]:
-            score += 1
-            notes.append(f"起点敏感: {starts['n']} 个起点全为正")
-        else:
-            notes.append(f"起点敏感: {starts['positive']}/{starts['n']} 个起点为正")
+        notes.append(f"{len(year_returns)} 个年度全部为{word}")
+    elif year_returns:
+        same = sum(1 for v in year_returns if _same_side([v], direction))
+        notes.append(f"仅 {same}/{len(year_returns)} 个年度为{word}")
+
+    start_rows = (robustness.get("starts") or {}).get("rows") or []
+    start_metrics = [r.get("metric") for r in start_rows]
+    if _same_side(start_metrics, direction):
+        score += 1
+        notes.append(f"{len(start_metrics)} 个起点全部为{word}")
+    elif start_metrics:
+        same = sum(1 for v in start_metrics if _same_side([v], direction))
+        notes.append(f"仅 {same}/{len(start_metrics)} 个起点为{word}")
+
     if random_bench and random_bench.get("percentile") is not None:
         pct = random_bench["percentile"]
-        if pct >= 0.95:
+        if direction > 0 and pct >= 0.95:
             score += 1
-            notes.append(f"随机 5 股基准百分位 {pct:.0%}")
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（显著跑赢随机）")
+        elif direction < 0 and pct < 0.5:
+            score += 1
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（跑输随机中位数，支持「无 alpha」）")
+        elif direction > 0:
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著跑赢随机，正结论不成立）")
         else:
-            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著超过随机）")
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未跑输随机，负结论不成立）")
+
     if cost and cost.get("death") is not None:
         notes.append(f"死亡成本: {cost['death']['slippage_bps']}bps")
+    elif cost and cost.get("survives") is False:
+        worst = (cost.get("worst_case") or {}).get("metric")
+        notes.append(f"成本门槛未过（20bps/2x 年化 {_pct_or_dash(worst)}）")
     return min(score, 3), "；".join(notes)
+
+
+def _pct_or_dash(value: float | None) -> str:
+    return "—" if value is None else f"{value * 100:.2f}%"
 
 
 def credibility(
@@ -207,8 +268,9 @@ def credibility(
     """
     s_sample, n_sample = _score_sample(result)
     s_sig, n_sig = _score_significance(result, mt)
+    direction = _direction(result, robustness)
     if evaluated:
-        s_rob, n_rob = _score_robustness(robustness, random_bench, cost)
+        s_rob, n_rob = _score_robustness(robustness, random_bench, cost, direction)
     else:
         s_rob, n_rob = 0, "未单独评估（仅代表配置做了稳健性）"
     total = s_sample + s_sig + s_rob
@@ -222,6 +284,7 @@ def credibility(
         "score": total,
         "max_score": 9,
         "rating": rating,
+        "direction": direction,
         "components": {
             "sample": {"score": s_sample, "max": 3, "note": n_sample},
             "significance": {"score": s_sig, "max": 3, "note": n_sig},
@@ -281,7 +344,7 @@ def verdict(
             and not rob.get("fragile_params")
             and bench
             and (bench.get("percentile") or 0) >= 0.95
-            and cost.get("death") is None
+            and _cost_survives(cost)
             and su_positive
         ):
             overturned.append(r)
@@ -313,6 +376,20 @@ def verdict(
     }
 
 
+def _cost_survives(cost: dict | None) -> bool:
+    """成本门槛：基准档为正且最苛刻档（20bps、2x 佣金）仍为正。
+
+    旧口径是 ``death is None``，会把「全程为负、只是没有由正转负」的策略误判为
+    通过成本检查。``survives`` 由 ``costs.cost_sensitivity`` 直接给出；缺失时退回
+    旧口径以兼容旧 payload。
+    """
+    if not cost:
+        return False
+    if "survives" in cost:
+        return bool(cost["survives"])
+    return cost.get("death") is None
+
+
 def checks() -> dict:
     """报告里必须显式列出的两项排除检查。"""
     return {
@@ -321,6 +398,8 @@ def checks() -> dict:
             "side": "双侧",
             "overlap": "窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）",
             "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
+            "dependence": "10 个配置高度相关，BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
+            "expected_fp": "m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」",
         },
         "lookahead": {
             "signal": "信号在 T 收盘后生成，StoreView.as_of=T，越界抛 FutureDataError",

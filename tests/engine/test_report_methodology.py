@@ -52,6 +52,35 @@ def test_evidence_per_signal_has_all_required_blocks(payload):
         assert e["universe_bootstrap"]["seed"] == report.EVIDENCE_SEED
 
 
+def test_evidence_period_matches_walkforward_oos(payload):
+    """证据块必须跑在主表同一段样本外区间上，否则随机基准不可与主表对照。"""
+    windows = payload["results"][0]["windows"]
+    oos_start, oos_end = windows[0]["test"][0], windows[-1]["test"][1]
+    ev = payload["evidence"]
+    assert ev["period"]["start"] == oos_start
+    assert ev["period"]["end"] == oos_end
+    assert ev["period"]["n_windows"] == len(windows)
+    for e in ev["per_signal"]:
+        assert e["period"]["start"] == oos_start
+        assert e["period"]["end"] == oos_end
+        # 起点敏感性不能早于样本外起点
+        assert all(r["start"] >= oos_start for r in e["starts"]["rows"])
+        # 分年表覆盖的年份不能越出样本外区间
+        years = {r["year"] for r in e["time"]["years"]}
+        assert years <= {oos_start[:4], oos_end[:4]} | set(
+            str(y) for y in range(int(oos_start[:4]), int(oos_end[:4]) + 1)
+        )
+
+
+def test_report_states_evidence_period(payload):
+    md = report.render_markdown(payload)
+    period = payload["evidence"]["period"]
+    assert f"{period['start']} ~ {period['end']}" in md
+    assert "样本外" in md
+    assert "BH 的近似性" in md
+    assert "complete null" in md
+
+
 def test_report_markdown_contains_required_sections(payload):
     md = report.render_markdown(payload)
     for heading in (
@@ -70,6 +99,65 @@ def test_report_markdown_contains_required_sections(payload):
     assert "Newey-West" in md
     assert "双侧" in md
     assert str(report.EVIDENCE_SEED) in md
+
+
+def test_report_gives_each_evidence_kind_its_own_top_level_section(payload):
+    """稳健性/随机基准/成本不能挂在「多重检验」章下，章节编号也不能断档。"""
+    md = report.render_markdown(payload)
+    headings = [line for line in md.splitlines() if line.startswith("## ")]
+    numbered = [h for h in headings if h[3:4].isdigit()]
+    assert [h.split(".")[0][3:] for h in numbered] == [str(n) for n in range(1, len(numbered) + 1)]
+    for section in (
+        "## 4. 多重检验校正",
+        "## 5. 参数稳健性",
+        "## 6. 时间稳健性",
+        "## 7. 股票池敏感性",
+        "## 8. 随机选股基准",
+        "## 9. 成本敏感性",
+    ):
+        assert section in md
+
+    def section_body(heading: str) -> str:
+        start = md.index(heading)
+        rest = md[start + len(heading) :]
+        nxt = rest.find("\n## ")
+        return rest if nxt < 0 else rest[:nxt]
+
+    assert "成本敏感性" in section_body("## 9. 成本敏感性")
+    assert "随机选股基准（Monte Carlo）" in section_body("## 8. 随机选股基准")
+    # 第 4 节可以有导航表，但不能真的包含成本表或随机基准表。
+    mt_body = section_body("## 4. 多重检验校正")
+    assert "| 滑点 bps |" not in mt_body
+    assert "**随机选股基准（Monte Carlo）**" not in mt_body
+    assert "**参数扰动" not in mt_body
+
+
+def test_report_changelog_lists_every_engine_file_this_work_touched(payload):
+    md = report.render_markdown(payload)
+    start = md.index("## 12. 改动清单")
+    body = md[start:]
+    for path in (
+        "engine/stats.py",
+        "engine/robustness.py",
+        "engine/costs.py",
+        "engine/methodology.py",
+        "engine/report.py",
+        "tests/engine/test_stats.py",
+        "tests/engine/test_robustness.py",
+        "tests/engine/test_costs.py",
+        "tests/engine/test_methodology.py",
+        "tests/engine/test_report_methodology.py",
+        "engine/docs/backtest-report.md",
+    ):
+        assert f"`{path}`" in body, path
+
+
+def test_sample_note_explains_codes_vs_in_range_universe(payload):
+    """codes 是加载区间内的代码数，bootstrap 用的是区间内可用数，必须点明。"""
+    md = report.render_markdown(payload)
+    size = payload["evidence"]["per_signal"][0]["random_benchmark"]["universe_size"]
+    assert f"codes={payload['data_version']['codes']}" in md
+    assert f"区间内可用 {size} 只" in md
 
 
 def test_report_markdown_does_not_crash_without_evidence():
@@ -112,11 +200,13 @@ def test_credibility_rewards_all_components():
         mt,
         {
             "fragile_params": [],
-            "time": {"best_year_share_of_gain": 0.2, "positive_years": 3},
-            "starts": {"n": 5, "positive": 5},
+            "base": 0.1,
+            "rows": [{"param": "base", "metric": 0.1}, {"param": "x", "metric": 0.12}],
+            "time": {"years": [{"year": "2024", "return": 0.1}, {"year": "2025", "return": 0.2}]},
+            "starts": {"rows": [{"start": "2024-07-31", "metric": 0.1}]},
         },
         {"percentile": 0.99},
-        {"death": None},
+        {"death": None, "survives": True},
     )
     assert out["components"]["sample"]["score"] == 3
     assert out["components"]["robustness"]["score"] == 3
