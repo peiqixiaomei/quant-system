@@ -160,3 +160,72 @@ def test_recompute_respects_limit_pool(db):
     v = db.execute("SELECT is_limit_up FROM stock_daily"
                    " WHERE code='600000.SH' AND trade_date='2026-12-04'").fetchone()[0]
     assert v == 1                                            # 池标 up 优先于价格派生
+
+
+# ---------------------------------------------------------------- pre_close 守卫
+
+def _insert(db, code, d, close, pre_close, pct, high=None, low=None, is_st=0):
+    db.execute(
+        "INSERT INTO stock_daily(code,trade_date,open,high,low,close,pre_close,pct_chg,"
+        "volume,amount,is_st,as_of) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (code, d, close, high if high is not None else close,
+         low if low is not None else close, close, pre_close, pct, 100, 1000, is_st,
+         f"{d} 15:30:00"))
+
+
+def test_recompute_keeps_exdate_pre_close_and_pct(db):
+    """除权行 pre_close != 上一行 close：重算后 pre_close / pct_chg 逐位不变。
+
+    深市主板非 ST，三行：10.00 -> 除权行 close 5.00 / pre_close 8.33333333
+    （交易所除权口径）-> 5.10。旧实现会把除权行 pre_close 覆盖成 10.00。
+    """
+    _insert(db, "000001.SZ", "2022-03-28", 10.0, 10.0, 0.0)
+    _insert(db, "000001.SZ", "2022-03-29", 5.0, 8.33333333, -4.7619)
+    _insert(db, "000001.SZ", "2022-03-30", 5.1, 5.0, 2.0)
+    db.commit()
+
+    I.recompute_derived(db, ["000001.SZ"])
+    r = dict(db.execute("SELECT * FROM stock_daily WHERE code='000001.SZ'"
+                        " AND trade_date='2022-03-29'").fetchone())
+    assert r["pre_close"] == 8.33333333
+    assert r["pct_chg"] == -4.7619
+    # 首行 pre_close 已有值也不被清成 NULL
+    first = dict(db.execute("SELECT * FROM stock_daily WHERE code='000001.SZ'"
+                            " AND trade_date='2022-03-28'").fetchone())
+    assert first["pre_close"] == 10.0
+    assert first["pct_chg"] == 0.0
+
+
+def test_recompute_fills_only_null_pre_close(db):
+    """pre_close 为 NULL 的行按上一行 close 补；已有值的行不动。"""
+    _insert(db, "600001.SH", "2026-12-01", 10.0, None, None)
+    _insert(db, "600001.SH", "2026-12-02", 10.5, None, None)
+    _insert(db, "600001.SH", "2026-12-03", 10.6, 10.50, 0.9524)
+    db.commit()
+
+    I.recompute_derived(db, ["600001.SH"])
+    rows = {r["trade_date"]: dict(r) for r in db.execute(
+        "SELECT trade_date,pre_close,pct_chg FROM stock_daily WHERE code='600001.SH'")}
+    assert rows["2026-12-01"]["pre_close"] is None      # 首行无上一行，仍为 NULL
+    assert rows["2026-12-02"]["pre_close"] == 10.0
+    assert rows["2026-12-02"]["pct_chg"] == 5.0
+    assert rows["2026-12-03"]["pre_close"] == 10.50     # 源值保留
+    assert rows["2026-12-03"]["pct_chg"] == 0.9524      # 源 pct 保留
+
+
+def test_recompute_preclose_guard_is_noop_on_snapshot(db):
+    """已有非 NULL pre_close 的行，重算后 pre_close / pct_chg 受影响行数应为 0。"""
+    _insert(db, "000001.SZ", "2022-03-28", 10.0, 10.0, 0.0)
+    _insert(db, "000001.SZ", "2022-03-29", 5.0, 8.33333333, -4.7619)
+    _insert(db, "000002.SZ", "2022-03-28", 20.0, 20.0, 0.0)
+    _insert(db, "000002.SZ", "2022-03-29", 19.8, 20.0, -1.0)
+    db.commit()
+    before = {(r["code"], r["trade_date"]): (r["pre_close"], r["pct_chg"])
+              for r in db.execute("SELECT code,trade_date,pre_close,pct_chg FROM stock_daily")}
+
+    I.recompute_derived(db, ["000001.SZ", "000002.SZ"])
+
+    after = {(r["code"], r["trade_date"]): (r["pre_close"], r["pct_chg"])
+             for r in db.execute("SELECT code,trade_date,pre_close,pct_chg FROM stock_daily")}
+    changed = {k for k in before if before[k] != after[k]}
+    assert changed == set()
