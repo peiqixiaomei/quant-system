@@ -95,11 +95,22 @@ def _spearman(x: np.ndarray, y: np.ndarray) -> float:
 def winsorize_cross_section(
     values: pd.Series, limits: tuple[float, float] = (0.01, 0.99)
 ) -> pd.Series:
-    """Clip one cross-section at its own quantiles; NaNs are preserved."""
+    """Clip one cross-section at its own quantiles; NaNs are preserved.
+
+    A degenerate distribution (``lo >= hi``, e.g. a sparse event factor that is
+    zero for at least 99% of names) is returned untouched.  Clipping such a
+    section to ``[0, 0]`` would erase every real event.
+    """
     valid = values.dropna()
     if valid.empty:
         return values
+    if valid.nunique() <= 3:
+        # Discrete event factors (-1/0/+1) have no continuous tail to clip;
+        # quantile clipping would distort real events.
+        return values
     lo, hi = valid.quantile([limits[0], limits[1]])
+    if not np.isfinite(lo) or not np.isfinite(hi) or lo >= hi:
+        return values
     return values.clip(lower=lo, upper=hi)
 
 
@@ -434,7 +445,8 @@ def evaluate_scores(
     """Evaluate an already oriented/winsorized score panel (e.g. neutralized)."""
     cfg = config or EvalConfig()
     fwd = market.forward_return(cfg.horizon)
-    eligible = market.eligible_universe()
+    include_st = factor_meta.get("universe") == "st_inclusive"
+    eligible = market.eligible_universe(include_st=include_st)
     split = time_split(market.dates, cfg.train_frac)
 
     schedule = rebalance_dates(market, cfg.rebalance)

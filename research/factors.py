@@ -295,6 +295,12 @@ def st_event_study(market: MarketData, horizon: int = 20) -> STEventStudy:
                 "n": int(series.size),
                 "mean_excess": float(series.mean()),
                 "median_excess": float(series.median()),
+                "trimmed_mean_excess": float(
+                    series.clip(
+                        lower=series.quantile(0.05), upper=series.quantile(0.95)
+                    ).mean()
+                ),
+                "max_excess": float(series.max()),
                 "win_rate": float((series > 0).mean()),
             }
             for key, series in grouped

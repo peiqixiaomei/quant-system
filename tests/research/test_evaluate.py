@@ -103,6 +103,19 @@ def test_winsorize_clips_only_factor_values():
     assert values.min() == -100
 
 
+def test_winsorize_keeps_sparse_discrete_events():
+    values = pd.Series([0.0] * 198 + [-1.0, 1.0])
+    clipped = winsorize_cross_section(values, (0.01, 0.99))
+    assert (clipped != 0).sum() == 2
+    assert clipped.min() == -1.0
+    assert clipped.max() == 1.0
+
+
+def test_winsorize_degenerate_constant_section_is_unchanged():
+    values = pd.Series([0.0, 0.0, 0.0, np.nan])
+    pd.testing.assert_series_equal(winsorize_cross_section(values), values)
+
+
 def test_ic_metrics_known_values():
     series = pd.Series([0.1, 0.2, 0.3, 0.4])
     metrics = ic_metrics(series)

@@ -29,7 +29,12 @@ from research.evaluate import (
     time_split,
 )
 from research.factors import all_factors, st_event_study
-from research.neutralize import amount_proxy_residual, industry_demean, load_industry
+from research.neutralize import (
+    amount_proxy_residual,
+    industry_demean,
+    load_industry,
+    size_residual,
+)
 
 DEFAULT_SNAPSHOT = Path.home() / "orca/quant-data/quant.db"
 REPORT_DIR = Path(__file__).resolve().parent / "docs"
@@ -40,9 +45,29 @@ def _conclusion(result: dict[str, object], min_sections: int = 30) -> dict[str, 
     ic = test["ic"]
     ls = test["long_short"]
     mono = test["groups"]["monotonicity"]
+    groups = test["groups"]["groups"]
+    g4 = groups["G4"]["mean"] if "G4" in groups else float("nan")
+    g5 = groups["G5"]["mean"] if "G5" in groups else float("nan")
+    top_reversed = np.isfinite(g4) and np.isfinite(g5) and g5 < g4
     span = result.get("span", {})
+    raw_distinct = span.get("raw_distinct_values")
+    raw_count = span.get("raw_distinct_count", len(raw_distinct or []))
     if span.get("nonzero_total", 0) == 0:
-        return {"status": "无效", "reason": "全样本因子恒为 0，没有可用信号"}
+        return {"status": "无效", "reason": "全样本因子恒为 0，没有可用信号", "top_reversed": False}
+    if raw_count <= 3:
+        values = ", ".join(f"{v:g}" for v in raw_distinct or [])
+        return {
+            "status": "待定",
+            "reason": (
+                f"因子只取 {raw_count} 个值"
+                f"{f'（{values}）' if values else ''}，"
+                f"{span.get('n_groups', 5)} 分组无定义；test 调仓截面仅 "
+                f"{span.get('nonzero_test_dates', 0)} 个截面有非零（合计 "
+                f"{span.get('nonzero_test_rebalance', 0)} 个），IC 只能在 "
+                f"{span.get('nonzero_test_dates', 0)} 个截面上算，样本不足"
+            ),
+            "top_reversed": False,
+        }
     if span.get("nonzero_test_rebalance", 0) == 0:
         return {
             "status": "待定",
@@ -59,10 +84,20 @@ def _conclusion(result: dict[str, object], min_sections: int = 30) -> dict[str, 
         return {"status": "无效", "reason": "test ICIR < 0.15，信噪比不足"}
     if not np.isfinite(ls["ann_return"]) or ls["ann_return"] <= 0:
         return {"status": "无效", "reason": "test 多空年化为负"}
-    if not np.isfinite(mono) or mono < 0.4:
-        return {"status": "待定", "reason": "test 分组单调性弱（< 0.4）"}
+    if not np.isfinite(mono) or mono < 0.4 - 1e-9:
+        return {"status": "待定", "reason": "test 分组单调性弱（< 0.4）", "top_reversed": top_reversed}
+    if top_reversed:
+        return {
+            "status": "待定",
+            "reason": "G5 < G4，顶部组不单调；多空收益主要来自 G1 空头端，多头端不稳",
+            "top_reversed": True,
+        }
     strength = "较强" if ic["icir"] >= 0.3 else "较弱"
-    return {"status": "有效", "reason": f"test ICIR={ic['icir']:.2f}（{strength}）"}
+    return {
+        "status": "有效",
+        "reason": f"test ICIR={ic['icir']:.2f}（{strength}），G5 >= G4",
+        "top_reversed": False,
+    }
 
 
 def _label_stats(market: MarketData, config: EvalConfig) -> dict[str, float]:
@@ -77,6 +112,57 @@ def _label_stats(market: MarketData, config: EvalConfig) -> dict[str, float]:
         "mean_pool": float(pool[valid].mean()),
         "mean_labeled": float(labeled[valid].mean()),
         "drop_ratio": float((1 - labeled[valid] / pool[valid]).mean()),
+    }
+
+
+def _board(code: str) -> str:
+    head = code[:6]
+    if head.startswith(("000", "001", "002", "003")):
+        return "SZ main"
+    if head.startswith("300"):
+        return "ChiNext"
+    if head.startswith(("600", "601", "603", "605")):
+        return "SH main"
+    if head.startswith("688"):
+        return "STAR"
+    return "other"
+
+
+def _raw_distinct(panel: pd.DataFrame, limit: int = 10) -> dict[str, object]:
+    """Summarize distinct factor values without serializing continuous columns."""
+    values = pd.unique(panel.to_numpy().ravel())
+    finite = sorted(float(v) for v in values if np.isfinite(v))
+    out: dict[str, object] = {"raw_distinct_count": len(finite)}
+    if len(finite) <= limit:
+        out["raw_distinct_values"] = finite
+    return out
+
+
+def _sample_composition(market: MarketData) -> dict[str, object]:
+    """Board mix and survivorship-related composition of the snapshot."""
+    st = market.wide("is_st")
+    close = market.wide("close")
+    boards = pd.Series({code: _board(code) for code in market.codes})
+    pool_ever = market.eligible_universe().any(axis=0)
+    all_null = st.notna().sum(axis=0).eq(0)
+    last_seen = close.apply(lambda col: col.last_valid_index())
+    ended = last_seen < market.as_of
+    last_state = st.apply(
+        lambda col: col.dropna().iloc[-1] if col.notna().any() else np.nan
+    )
+    ended_state = last_state[ended.values]
+    return {
+        "boards": boards.value_counts().to_dict(),
+        "pool_codes": int(pool_ever.sum()),
+        "pool_boards": boards[pool_ever.values].value_counts().to_dict(),
+        "all_null_st_codes": int(all_null.sum()),
+        "all_null_st_boards": boards[all_null.values].value_counts().to_dict(),
+        "ended_early": int(ended.sum()),
+        "ended_last_st": {
+            "st": int((ended_state == 1).sum()),
+            "normal": int((ended_state == 0).sum()),
+            "unknown": int(ended_state.isna().sum()),
+        },
     }
 
 
@@ -104,6 +190,9 @@ def run_study(
         )
         result["neutralized"] = {
             "industry": industry_result,
+            "size": evaluate_scores(
+                size_residual(scores, market.float_market_cap()), market, meta, cfg
+            ),
             "amount_proxy": amount_result,
         }
         result["span"] = {
@@ -122,6 +211,16 @@ def run_study(
                     != 0
                 ).sum().sum()
             ),
+            "nonzero_test_dates": int(
+                sum(
+                    1
+                    for d in rebalance_dates(market, cfg.rebalance)
+                    if d >= split.cut
+                    and (scores.loc[d].fillna(0) != 0).sum() > 0
+                )
+            ),
+            **_raw_distinct(factor.compute(market) * factor.meta.direction),
+            "n_groups": cfg.n_groups,
         }
         result["conclusion"] = _conclusion(result)
         if factor.meta.name == "MOM_60_20":
@@ -146,6 +245,7 @@ def run_study(
         "config": cfg.as_dict(),
         "split": split.as_dict(),
         "label_stats": _label_stats(market, cfg),
+        "sample": _sample_composition(market),
         "industry_coverage": int(industry_in_daily),
         "industry_sectors": int(industry.dropna().nunique()),
         "factors": results,

@@ -27,6 +27,18 @@ def _pct(value: Any, digits: int = 2) -> str:
     return f"{number * 100:.{digits}f}%"
 
 
+def _boards(counts: dict[str, int]) -> str:
+    names = {
+        "SZ main": "深市主板",
+        "SH main": "沪市主板",
+        "ChiNext": "创业板",
+        "STAR": "科创板",
+    }
+    return "、".join(
+        f"{names.get(key, key)} {value} 只" for key, value in counts.items()
+    )
+
+
 def _ic_row(label: str, window: dict[str, Any]) -> str:
     ic = window["ic"]
     return (
@@ -35,7 +47,9 @@ def _ic_row(label: str, window: dict[str, Any]) -> str:
     )
 
 
-def _ic_table(window: dict[str, Any], extra: dict[str, Any] | None = None) -> list[str]:
+def _ic_table(
+    window: dict[str, Any], extra: dict[str, Any] | None = None
+) -> list[str]:
     rows = [
         "| 窗口 | 截面数 | IC 均值 | IC 标准差 | ICIR | t 值 | IC>0 占比 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -45,8 +59,17 @@ def _ic_table(window: dict[str, Any], extra: dict[str, Any] | None = None) -> li
     ]
     if extra:
         for name, result in extra.items():
-            rows.append(_ic_row(name, result))
+            rows.append(_neutral_row(name, result))
     return rows
+
+
+def _neutral_row(label: str, result: dict[str, Any], min_sections: int = 30) -> str:
+    ic = result["ic"]
+    if ic["n_sections"] < min_sections:
+        return (
+            f"| {label} | {ic['n_sections']} | —（样本不足） | — | — | — | — |"
+        )
+    return _ic_row(label, result)
 
 
 def _group_table(result: dict[str, Any]) -> list[str]:
@@ -56,6 +79,10 @@ def _group_table(result: dict[str, Any]) -> list[str]:
         "| 组 | train 平均 | train 年化 | test 平均 | test 年化 |",
         "| --- | --- | --- | --- | --- |",
     ]
+    if not names:
+        lines.append("| — | — | — | — | — |")
+        lines.append("\n该因子在调仓截面无法形成 5 个不同取值，分组无定义。")
+        return lines
     for name in names:
         train = result["train"]["groups"]["groups"][name]
         test = result["test"]["groups"]["groups"][name]
@@ -136,6 +163,7 @@ def _factor_section(result: dict[str, Any], number: int) -> list[str]:
             result,
             {
                 "中性化-行业": result["neutralized"]["industry"]["test"],
+                "中性化-规模(推导流通市值)": result["neutralized"]["size"]["test"],
                 "中性化-log(amount)代理": result["neutralized"]["amount_proxy"]["test"],
             },
         ),
@@ -169,13 +197,24 @@ def _factor_section(result: dict[str, Any], number: int) -> list[str]:
                 "",
             ]
         )
+    if meta["name"] == "ABTURN":
+        lines.extend(
+            [
+                "> 注：ABTURN 的规模中性化版本不能解读为“规模解释了收益”。"
+                "推导流通市值 `float_mcap = volume * raw_close * 100 / turnover`，"
+                "所以 `log(float_mcap)` 含 `-log(turnover)`，而 ABTURN 本身就是换手率"
+                "的变换，二者机械相关，属于自中性化；对 ABTURN 只有行业中性化和 "
+                "`log(amount)` 代理可作独立稳健性检验。REV_5 / LOWVOL_20 / MOM 不受此影响。",
+                "",
+            ]
+        )
     span = result.get("span", {})
     if span.get("nonzero_test_rebalance", 1) == 0:
         lines.extend(
             [
                 f"> ST_TRANS 全样本仅 {span['nonzero_total']} 个非零值，"
                 f"test 调仓截面为 0；无法计算 IC 与分组。"
-                "ST 的结论以第 6 节事件研究为准，且样本不足以推断。",
+                "ST 的结论以第 8 节事件研究为准，且样本不足以推断。",
                 "",
             ]
         )
@@ -208,13 +247,27 @@ def _st_section(results: dict[str, Any]) -> list[str]:
         f"20 日持有期的事件共 {summary['n_events']} 个。"
         "超额收益 = 个股前向收益 − 当日等权合格池前向收益。",
         "",
-        "| 事件 | 样本数 | 平均超额 | 中位超额 | 胜率 |",
-        "| --- | --- | --- | --- | --- |",
+        "| 事件 | 样本数 | 平均超额 | 中位超额 | 5%/95% 截尾均值 | 胜率 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for event, stats in summary.get("by_event", {}).items():
+        trimmed = stats.get("trimmed_mean_excess", float("nan"))
         lines.append(
             f"| {event} | {stats['n']} | {_pct(stats['mean_excess'], 2)} | "
-            f"{_pct(stats['median_excess'], 2)} | {_pct(stats['win_rate'], 1)} |"
+            f"{_pct(stats['median_excess'], 2)} | {_pct(trimmed, 2)} | "
+            f"{_pct(stats['win_rate'], 1)} |"
+        )
+    if "removal" in summary.get("by_event", {}):
+        removal = summary["by_event"]["removal"]
+        lines.extend(
+            [
+                "",
+                f"摘帽事件均值 {_pct(removal['mean_excess'], 2)} 但中位数 "
+                f"{_pct(removal['median_excess'], 2)}，说明均值被少数极端值拉高"
+                f"（最大 {_pct(removal.get('max_excess'), 1)}）；"
+                f"5%/95% 截尾均值 {_pct(removal.get('trimmed_mean_excess'), 2)} "
+                "更接近典型事件，只报均值会误导。",
+            ]
         )
     lines.extend(
         [
@@ -231,6 +284,7 @@ def render_report(results: dict[str, Any]) -> str:
     snap = results["snapshot"]
     split = results["split"]
     stats = results["label_stats"]
+    sample = results["sample"]
     lines = [
         "# A 股因子研究首轮报告",
         "",
@@ -239,7 +293,8 @@ def render_report(results: dict[str, Any]) -> str:
         "",
         "## 1. 摘要",
         "",
-        "本轮在约 770 只股票、2020-09 至 2026-12 的快照上检验了 5 个因子；"
+        "本轮在快照 771 只（合格池 579 只，全部深市主板）、2020-09 至 2026-12 上"
+        "检验了 5 个因子；"
         "结论只以 test 窗口为准，且受样本窄、时间短、幸存者偏差限制，"
         "**不具统计显著性意义上的可交易结论**。",
         "",
@@ -252,6 +307,18 @@ def render_report(results: dict[str, Any]) -> str:
         f"日期 {snap['start']} ~ {snap['end']}",
         f"- 文件 mtime `{snap['mtime']}`，大小 {snap['size_bytes']:,} 字节",
         f"- sha256 `{snap['sha256']}`",
+        f"- 板块构成：深市主板 {sample['boards'].get('SZ main', 0)} 只、"
+        f"沪市主板 {sample['boards'].get('SH main', 0)} 只、"
+        f"创业板 {sample['boards'].get('ChiNext', 0)} 只、"
+        f"科创板 {sample['boards'].get('STAR', 0)} 只",
+        f"- 合格池（全样本至少一天合格）{sample['pool_codes']} 只："
+        f"{_boards(sample['pool_boards'])}",
+        f"- `is_st` 全 NULL 被排除 {sample['all_null_st_codes']} 只，板块构成 "
+        f"{_boards(sample['all_null_st_boards'])}",
+        f"- 数据在 {snap['end']} 前中断 {sample['ended_early']} 只，"
+        f"最后观测 ST 状态：ST {sample['ended_last_st']['st']} 只、"
+        f"正常 {sample['ended_last_st']['normal']} 只、"
+        f"NULL {sample['ended_last_st']['unknown']} 只",
         f"- 行业覆盖 {results['industry_coverage']}/{snap['codes']} 只、"
         f"{results['industry_sectors']} 个板块（当前快照，非历史）",
         f"- train：{split['train_start']} ~ {split['train_end']}（{split['train_days']} 日）；"
@@ -277,8 +344,16 @@ def render_report(results: dict[str, Any]) -> str:
         "- 衰减：因子滞后 1/5/10/20 个交易日后的 IC。",
         "- 换手：Top 组相邻调仓成分变化率；另报全截面 rank 自相关。",
         "- 极值：只对因子值做截面 1%/99% winsorize，收益不做处理。",
-        "- 中性化：库中**无市值字段**，未做市值中性化；行业表可用，"
-        "额外给行业 demean 版本；`log(amount)` 版本只是流动性代理，不是市值中性化。",
+        "- 中性化：契约无市值字段，但可由 `float_shares = volume / (turnover/100)`、"
+        "`raw_close = close / adj_factor` 推导流通市值，`log(float_mcap)` 截面回归取残差"
+        "作为正式规模中性化版本；这是推导值、有噪声（增发/解禁会跳变），不是库内字段。"
+        "行业版本用当前行业快照、存在前视；`log(amount)` 只是流动性代理。"
+        "**注意**：推导市值含 `-log(turnover)`，因此对 ABTURN 做规模中性化属于"
+        "机械自中性化，不能解读为“规模解释了收益”；ABTURN 只看行业与 amount 代理。"
+        "中性化行在 test 截面数 < 30 时显示「—（样本不足）」，不展示具体数字。",
+        "- 结论判定：test IC 均值 > 0、ICIR >= 0.15、多空年化 > 0、分组单调性 >= 0.4"
+        "（容差 1e-9），且额外要求 G5 >= G4（顶部组不反转）才记为“有效”；"
+        "任一不满足按原因记为“无效”或“待定”。",
         "- 切分：按交易日时间顺序前 65% / 后 35%；所有参数在看到 test 前固定；"
         "train 标签在切点前 purge，避免跨期泄漏。",
         "",
@@ -291,13 +366,22 @@ def render_report(results: dict[str, Any]) -> str:
         [
             "## 5. 样本局限（必读）",
             "",
-            "- 当前约 770 只、回填仍在进行，横截面窄、时间短；IC 的统计显著性不足，"
-            "以上结论不具统计意义，数据补齐后必须重跑。",
-            "- 幸存者偏差：股票池来自当前在市名单，已退市股票不在池内，"
-            "任何因子都会显得偏好；这是本系统最大方法论风险之一。",
+            "- **覆盖仅深市主板**：本快照实际只覆盖深市主板，创业板/科创板/沪市"
+            f"合计仅 {snap['codes'] - sample['boards'].get('SZ main', 0)} 只且 `is_st` "
+            "全空被剔除；因此所有结论仅代表深市主板样本，不能外推到全 A 股，"
+            "尤其不能代表成长/科技板块。",
+            "- **幸存者偏差**：股票名单仍取自当前在市列表，已退市股票不在池内，"
+            "任何因子都会显得偏好；面板并非纯存活样本（22 只在快照结束前中断，"
+            "其中 14 只最后观测为 ST，与退市/长期停牌一致），但名单层面的偏差依然存在。",
+            "- 当前合格池只有 579 只、回填仍在进行，横截面窄、时间短；"
+            "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。",
             "- 未考虑涨跌停不可成交、停牌、交易成本与冲击成本；多空收益是理论值。",
-            "- **未做市值/行业中性化**（无市值字段）；行业版本使用当前行业快照，"
-            "存在轻微前视；`log(amount)` 版本只是流动性代理。",
+            f"- 标签要求 `t+1` 与 `t+1+h` 都有开盘价，信号日后立即停牌的股票被整体剔除"
+            f"（{_pct(stats['drop_ratio'], 2)}）。这种剔除不是随机的：停牌常与坏消息相关，"
+            "会让空头端看起来更好，多空收益存在向上的方向性偏差。",
+            "- 规模中性化使用**推导的流通市值**（`volume/(turnover/100) * close/adj_factor`），"
+            "推导值有噪声、增发/解禁会跳变；行业版本使用当前行业快照，存在前视；"
+            "`log(amount)` 版本只是流动性代理。",
             "- `is_st` 有 278,058 行 NULL、187 只全 NULL；ST 结论只覆盖有历史的部分。",
             "- 2020-09-30 是库内左截断起点，上市满 60 日按库内首行推算，"
             "不是真实上市日。",

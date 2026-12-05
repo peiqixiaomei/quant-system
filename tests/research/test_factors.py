@@ -114,3 +114,18 @@ def test_factor_values_at_never_peeks(snapshot):
     expected = factor.compute(market).loc[as_of]
     truncated, _ = load_snapshot(snapshot, as_of=as_of)
     pd.testing.assert_series_equal(factor.values_at(truncated, as_of), expected)
+
+
+def test_oriented_panel_preserves_sparse_events_and_universe():
+    from research.evaluate import EvalConfig, oriented_panel
+
+    dates = pd.bdate_range("2024-01-01", periods=80)
+    codes = [f"{i:06d}.SZ" for i in range(1, 41)]
+    frame = make_panel(dates, codes)
+    code = codes[0]
+    frame.loc[(frame["code"] == code) & (frame["trade_date"] == dates[70]), "is_st"] = 1
+    market = MarketData(frame, as_of=dates[-1])
+    values = oriented_panel(get_factor("ST_TRANS"), market, EvalConfig())
+    raw = get_factor("ST_TRANS").compute(market).loc[dates[70], code]
+    assert raw == -1
+    assert values.loc[dates[70], code] < 0

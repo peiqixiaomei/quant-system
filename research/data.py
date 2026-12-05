@@ -256,6 +256,26 @@ class MarketData:
         """Adjusted close-to-close returns; missing rows stay missing."""
         return self.wide("close").pct_change(fill_method=None)
 
+    def float_shares(self) -> pd.DataFrame:
+        """Derived free-float share count: ``volume / (turnover / 100)``.
+
+        ``turnover`` is in percent, so this is shares, not lots.  It is a
+        derived quantity with jumps around issuance/unlock events, not a
+        canonical contract field.
+        """
+        turnover = self.wide("turnover")
+        return self.wide("volume") / (turnover / 100.0)
+
+    def float_market_cap(self) -> pd.DataFrame:
+        """Derived float market cap: ``float_shares * raw_close``.
+
+        ``raw_close = close / adj_factor`` because ``close`` is forward
+        adjusted.  Values are in yuan.  No market-cap field exists in the
+        contract; this is a noisy derivation used only for size control.
+        """
+        raw_close = self.wide("close") / self.wide("adj_factor")
+        return self.float_shares() * raw_close
+
     def forward_return(self, horizon: int) -> pd.DataFrame:
         """``adj_open[t+1+h] / adj_open[t+1] - 1`` on the global calendar.
 

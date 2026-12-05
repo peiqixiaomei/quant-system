@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from research.data import LookaheadError, MarketData, load_snapshot
-from tests.research.conftest import make_panel
+from tests.research.conftest import make_panel, write_sqlite
 
 
 def test_snapshot_loader_is_bounded_and_reports_provenance(snapshot):
@@ -107,3 +107,18 @@ def test_adjusted_close_is_close_not_double_adjusted(tmp_path, business_dates):
         index="trade_date", columns="code", values="close"
     ).rename_axis(index=None, columns=None)
     pd.testing.assert_frame_equal(market.wide("close"), expected)
+
+
+def test_derived_float_market_cap(tmp_path, business_dates):
+    codes = ["600000.SH"]
+    frame = make_panel(business_dates, codes)
+    frame["volume"] = 1_000_000
+    frame["turnover"] = 2.0
+    frame["adj_factor"] = 0.8
+    frame["close"] = frame["close"] * 0.8
+    path = write_sqlite(tmp_path / "mcap.db", frame)
+    market, _ = load_snapshot(path)
+    shares = market.float_shares()
+    mcap = market.float_market_cap()
+    assert np.allclose(shares.to_numpy(), 50_000_000)
+    assert np.allclose(mcap.to_numpy(), 50_000_000 * (frame["close"] / 0.8).iloc[0])

@@ -9,6 +9,10 @@ true size neutralization is impossible.  We provide:
 * ``amount_proxy_residual``: cross-sectional regression on ``log(amount)``.
   ``amount`` is a raw-price turnover value, so this is only a liquidity proxy
   and must never be described as size neutralization.
+* ``size_residual``: cross-sectional regression on ``log(float_market_cap)``.
+  Float shares are derived as ``volume / (turnover / 100)`` and raw price as
+  ``close / adj_factor``; the result is a derived, noisy size control, not a
+  contract field.
 """
 
 from __future__ import annotations
@@ -54,9 +58,18 @@ def industry_demean(panel: pd.DataFrame, industry: pd.Series) -> pd.DataFrame:
 
 def amount_proxy_residual(panel: pd.DataFrame, amount: pd.DataFrame) -> pd.DataFrame:
     """Residual of a per-date OLS on ``log(amount)`` (liquidity proxy only)."""
-    log_amount = np.log(amount.where(amount > 0))
+    return _log_residual(panel, amount)
+
+
+def size_residual(panel: pd.DataFrame, float_mcap: pd.DataFrame) -> pd.DataFrame:
+    """Residual of a per-date OLS on ``log(float_market_cap)`` (derived size)."""
+    return _log_residual(panel, float_mcap)
+
+
+def _log_residual(panel: pd.DataFrame, exposure: pd.DataFrame) -> pd.DataFrame:
+    log_exposure = np.log(exposure.where(exposure > 0))
     y = panel.to_numpy(dtype=float)
-    x = log_amount.reindex(index=panel.index, columns=panel.columns).to_numpy(dtype=float)
+    x = log_exposure.reindex(index=panel.index, columns=panel.columns).to_numpy(dtype=float)
     valid = np.isfinite(y) & np.isfinite(x)
     out = np.full_like(y, np.nan)
     n = valid.sum(axis=1)
