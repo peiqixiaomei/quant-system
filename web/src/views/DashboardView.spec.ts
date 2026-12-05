@@ -36,7 +36,29 @@ const BUCKETS = {
   '>=10': 11,
 }
 
-function routeFetch() {
+// 11 档合计 = 66；真实计数 up+down+flat = 66，null 不计入 sample。
+// 故意让 up/down 与「正档/负档合计」(45/15) 不同，以证明 KPI 读的是真实计数。
+const UP = 52
+const DOWN = 9
+const FLAT = 5
+const NULL = 4
+
+function breadthPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    date: '2026-12-04',
+    sample: 66,
+    source: 'db',
+    buckets: BUCKETS,
+    sum_matches_sample: true,
+    up_count: UP,
+    down_count: DOWN,
+    flat_count: FLAT,
+    null_count: NULL,
+    ...overrides,
+  }
+}
+
+function routeFetch(breadth = breadthPayload()) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -47,16 +69,7 @@ function routeFetch() {
         )
       }
       if (url.includes('/market/breadth')) {
-        return new Response(
-          JSON.stringify({
-            date: '2026-12-04',
-            sample: 66,
-            source: 'db',
-            buckets: BUCKETS,
-            sum_matches_sample: true,
-          }),
-          { status: 200 },
-        )
+        return new Response(JSON.stringify(breadth), { status: 200 })
       }
       if (url.includes('/signals')) {
         return new Response(JSON.stringify(SIGNALS), { status: 200 })
@@ -64,6 +77,12 @@ function routeFetch() {
       return new Response('{}', { status: 404 })
     }),
   )
+}
+
+/** 取某个 KPI 标签对应的数值文本。 */
+function statValue(w: ReturnType<typeof mount>, label: string): string {
+  const stat = w.findAll('.stat').find((n) => n.find('.stat-label').text().includes(label))
+  return stat ? stat.find('.stat-value').text() : ''
 }
 
 async function settle() {
@@ -89,39 +108,61 @@ describe('DashboardView', () => {
     expect(text).toContain('一阳穿四线')
   })
 
-  it('KPI 由 11 档 buckets 直接求和：涨幅≥1%/跌幅≤-1%/±1% 内/涨幅≥10%/跌幅≤-10%', async () => {
+  it('三个 KPI 分别显示 up_count / down_count / flat_count 的真实计数', async () => {
     routeFetch()
     const w = mount(DashboardView)
     await settle()
-    const text = w.text()
-    // 涨幅≥1% = 1~3(7)+3~5(8)+5~7(9)+7~10(10)+>=10(11) = 45
-    expect(text).toContain('45')
-    // 跌幅≤-1% = 1+2+3+4+5 = 15
-    expect(text).toContain('15')
-    // ±1% 内 = -1~1 档 = 6（该档是 -1% ≤ 涨跌幅 < 1%，不是平盘 =0）
-    expect(text).toContain('6')
-    // 涨幅≥10% = >=10 = 11，跌幅≤-10% = <=-10 = 1
-    expect(text).toContain('11')
-    // 样本
-    expect(text).toContain('66')
+    expect(statValue(w, '上涨家数')).toBe('52')
+    expect(statValue(w, '下跌家数')).toBe('9')
+    expect(statValue(w, '平盘家数')).toBe('5')
+    // 真实计数不等于正/负档合计（45 / 15），确认没有回退到档位求和
+    expect(statValue(w, '上涨家数')).not.toBe('45')
+    expect(statValue(w, '下跌家数')).not.toBe('15')
   })
 
-  it('KPI 标签按档位事实命名，不写「平盘」「涨停数」「跌停数」「上涨家数」「下跌家数」', async () => {
+  it('KPI 标签不再出现「涨幅≥1% 家数 / 跌幅≤-1% 家数」', async () => {
     routeFetch()
     const w = mount(DashboardView)
     await settle()
     const labels = w.findAll('.stat-label').map((n) => n.text())
-    expect(labels.some((t) => t.includes('涨幅≥1% 家数'))).toBe(true)
-    expect(labels.some((t) => t.includes('跌幅≤-1% 家数'))).toBe(true)
+    expect(labels.some((t) => t.includes('上涨家数'))).toBe(true)
+    expect(labels.some((t) => t.includes('下跌家数'))).toBe(true)
+    expect(labels.some((t) => t.includes('平盘家数'))).toBe(true)
+    expect(labels.some((t) => t.includes('涨幅≥1% 家数'))).toBe(false)
+    expect(labels.some((t) => t.includes('跌幅≤-1% 家数'))).toBe(false)
+    expect(labels.some((t) => t.includes('涨停数'))).toBe(false)
+    expect(labels.some((t) => t.includes('跌停数'))).toBe(false)
+    // 档位语义 KPI 保留
     expect(labels.some((t) => t.includes('±1% 内'))).toBe(true)
     expect(labels.some((t) => t.includes('涨幅≥10%'))).toBe(true)
     expect(labels.some((t) => t.includes('跌幅≤-10%'))).toBe(true)
-    expect(labels.some((t) => t.startsWith('平盘'))).toBe(false)
-    expect(labels.some((t) => t.includes('涨停数'))).toBe(false)
-    expect(labels.some((t) => t.includes('跌停数'))).toBe(false)
-    // 真实涨跌家数（pct>0 / pct<0）当前后端不提供，不能标成「上涨家数/下跌家数」
-    expect(labels.some((t) => t.includes('上涨家数'))).toBe(false)
-    expect(labels.some((t) => t.includes('下跌家数'))).toBe(false)
+  })
+
+  it('柱状图仍按 buckets 渲染 11 档', async () => {
+    routeFetch()
+    const w = mount(DashboardView)
+    await settle()
+    const chart = w.findComponent({ name: 'Chart' })
+    const bars = chart.props('bars') as { label: string; value: number }[]
+    expect(bars).toHaveLength(11)
+    expect(bars.map((b) => b.label)).toEqual([
+      '<=-10', '-10~-7', '-7~-5', '-5~-3', '-3~-1', '-1~1',
+      '1~3', '3~5', '5~7', '7~10', '>=10',
+    ])
+    expect(bars.map((b) => b.value)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  })
+
+  it('计数不自洽时三个 KPI 显示「—」并 warn，不静默显示错数', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // up+down+flat = 66 但 sample 写成 99，故意不自洽
+    routeFetch(breadthPayload({ sample: 99 }))
+    const w = mount(DashboardView)
+    await settle()
+    expect(statValue(w, '上涨家数')).toBe('—')
+    expect(statValue(w, '下跌家数')).toBe('—')
+    expect(statValue(w, '平盘家数')).toBe('—')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it('数据健康显示 status/db/backend/行数/source', async () => {
