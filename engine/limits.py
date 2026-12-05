@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from engine.data import Bar
@@ -48,6 +48,8 @@ def _exchange_of(code: str) -> str:
 
 
 def _as_date(trade_date: str | date) -> date:
+    if isinstance(trade_date, datetime):
+        return trade_date.date()
     if isinstance(trade_date, date):
         return trade_date
     return date.fromisoformat(str(trade_date)[:10])
@@ -85,9 +87,11 @@ def round_price(x: float) -> float:
 
 
 def limit_prices(pre_close: float, band_pct: float) -> tuple[float, float]:
+    p = Decimal(str(pre_close))
+    b = Decimal(str(band_pct))
     return (
-        round_price(pre_close * (1 + band_pct / 100.0)),
-        round_price(pre_close * (1 - band_pct / 100.0)),
+        float((p * (1 + b / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        float((p * (1 - b / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
     )
 
 

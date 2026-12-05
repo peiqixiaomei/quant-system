@@ -1,11 +1,13 @@
 """板幅按板块与日期判定，重点覆盖深市主板 ST 的 2026-07-06 断点。"""
 
-from datetime import date
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 
+import pandas as pd
 import pytest
 
 from engine.data import DataStore
-from engine.limits import limit_band_pct, limit_prices, open_limit_status
+from engine.limits import _as_date, limit_band_pct, limit_prices, open_limit_status
 from tests.engine.conftest import make_bar
 
 
@@ -51,6 +53,43 @@ def test_date_object_matches_equivalent_string():
     )
 
 
+def test_datetime_object_matches_equivalent_date():
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=datetime(2026, 7, 3, 15, 0)) == 5.0
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=datetime(2026, 7, 6, 9, 30)) == 10.0
+
+
+def test_pandas_timestamp_matches_equivalent_date():
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=pd.Timestamp("2026-07-03")) == 5.0
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=pd.Timestamp("2026-07-06")) == 10.0
+
+
+@pytest.mark.parametrize(
+    "trade_date",
+    ["2026-07-03", date(2026, 7, 3), datetime(2026, 7, 3, 15, 0), pd.Timestamp("2026-07-03")],
+)
+def test_all_date_types_return_same_band(trade_date):
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=trade_date) == 5.0
+
+
+@pytest.mark.parametrize(
+    "trade_date",
+    ["2026-07-06", date(2026, 7, 6), datetime(2026, 7, 6, 15, 0), pd.Timestamp("2026-07-06")],
+)
+def test_all_date_types_return_same_band_after_reform(trade_date):
+    assert limit_band_pct("000001.SZ", is_st=True, trade_date=trade_date) == 10.0
+
+
+@pytest.mark.parametrize(
+    "trade_date",
+    ["2026-07-03", date(2026, 7, 3), datetime(2026, 7, 3, 15, 0), pd.Timestamp("2026-07-03")],
+)
+def test_as_date_normalizes_to_plain_date(trade_date):
+    result = _as_date(trade_date)
+    assert type(result) is date
+    assert not isinstance(result, datetime)
+    assert result == date(2026, 7, 3)
+
+
 def test_missing_suffix_prefix_fallback():
     assert limit_band_pct("000001", is_st=True, trade_date="2026-07-03") == 5.0
     assert limit_band_pct("600000", is_st=True, trade_date="2026-07-06") == 5.0
@@ -75,3 +114,41 @@ def test_open_limit_status_sz_main_st_around_reform():
 
 def test_limit_prices_low_price_rounds_half_up():
     assert limit_prices(0.90, 5.0) == (0.95, 0.86)
+
+
+@pytest.mark.parametrize(
+    ("pre_close", "band", "up", "down"),
+    [
+        (1.90, 5.0, 2.00, 1.81),
+        (5.10, 5.0, 5.36, 4.85),
+        (12.70, 5.0, 13.34, 12.07),
+        (17.90, 5.0, 18.80, 17.01),
+        (0.70, 5.0, 0.74, 0.67),
+        (2.10, 5.0, 2.21, 2.00),
+        (1.65, 10.0, 1.82, 1.49),
+        (0.05, 30.0, 0.07, 0.04),
+    ],
+)
+def test_limit_prices_exact_decimal_regressions(pre_close, band, up, down):
+    assert limit_prices(pre_close, band) == (up, down)
+
+
+def test_limit_prices_match_decimal_reference_for_all_cents():
+    bands = (5, 10, 20, 30)
+    mismatches = []
+    for cents in range(1, 2000):
+        pre_close = Decimal(cents) / 100
+        for band in bands:
+            b = Decimal(band)
+            expected = (
+                float(
+                    (pre_close * (1 + b / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                ),
+                float(
+                    (pre_close * (1 - b / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                ),
+            )
+            actual = limit_prices(float(pre_close), float(band))
+            if actual != expected:
+                mismatches.append((pre_close, band, expected, actual))
+    assert mismatches == []
