@@ -26,6 +26,8 @@ backend/
 
 `QUANT_DB` 以 `.db/.sqlite` 结尾时按 SQLite 源库处理。
 
+运行时生成的 `quant.duckdb` 不入库（见 `backend/.gitignore`），首次启动自动从源库同步。
+
 响应中的 `backend`（`duckdb|sqlite`）与 `source`（`db|seed`）标明当前口径。
 
 ## 启动
