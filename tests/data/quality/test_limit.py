@@ -1,6 +1,8 @@
 """涨跌停判定：合规 / 标记不符 / 越过板别上限 / 停牌排除 / ST 降级 / 复牌 INFO。"""
 from __future__ import annotations
 
+import pytest
+
 from data.quality.checks import limit
 from data.quality.checks.base import Context
 
@@ -55,7 +57,11 @@ def test_pct_beyond_band_non_st_error(con):
     assert f.impact["rows"] == 1
 
 
-def _st_beyond_rows(last_date="2026-12-01", code="000001.SZ"):
+def _st_beyond_rows(last_date="2026-12-01", code="600001.SH"):
+    """沪市主板 ST：无放宽证据，band 恒为 5%，用于退市整理期降级逻辑。
+
+    深市主板 ST 在 2026-07-06 后已放宽到 10%，9% 的涨幅不再是越界。
+    """
     rows = []
     for i in range(1, 7):
         rows.append(stock_row(code=code, trade_date=f"2026-11-{20 + i:02d}",
@@ -91,7 +97,7 @@ def test_st_beyond_band_in_delist_period_is_info(con, tmp_path):
     """提供区间且命中 → INFO，kind 为 pct_beyond_st_band_delist_period。"""
     insert_rows(con, _st_beyond_rows())
     p = tmp_path / "periods.csv"
-    p.write_text("code,start_date,end_date\n000001.SZ,2026-11-30,2026-12-05\n",
+    p.write_text("code,start_date,end_date\n600001.SH,2026-11-30,2026-12-05\n",
                  encoding="utf-8")
     res = limit.run(con, Context(delist_period_file=str(p)))
     assert not any(f.kind == "pct_beyond_st_band" for f in res.findings)
@@ -106,7 +112,7 @@ def test_st_beyond_band_outside_declared_period_stays_warn(con, tmp_path):
     """提供区间但未命中 → 仍 WARN，一条不放。"""
     insert_rows(con, _st_beyond_rows())
     p = tmp_path / "periods.json"
-    p.write_text('[{"code":"000001.SZ","start_date":"2026-10-01",'
+    p.write_text('[{"code":"600001.SH","start_date":"2026-10-01",'
                  '"end_date":"2026-10-31"}]', encoding="utf-8")
     res = limit.run(con, Context(delist_period_file=str(p)))
     f = next(f for f in res.findings if f.kind == "pct_beyond_st_band")
@@ -121,24 +127,78 @@ def test_delist_period_boundaries_inclusive(con, tmp_path):
     insert_rows(con, _st_beyond_rows(last_date="2026-12-01"))
     # 命中起始日
     p1 = tmp_path / "p_start.csv"
-    p1.write_text("code,start_date,end_date\n000001.SZ,2026-12-01,2026-12-05\n",
+    p1.write_text("code,start_date,end_date\n600001.SH,2026-12-01,2026-12-05\n",
                   encoding="utf-8")
     res = limit.run(con, Context(delist_period_file=str(p1)))
     assert res.metrics["beyond_band_st_delist_period_rows"] == 1
     assert res.metrics["beyond_band_st_rows"] == 0
     # 命中结束日
     p2 = tmp_path / "p_end.csv"
-    p2.write_text("code,start_date,end_date\n000001.SZ,2026-11-01,2026-12-01\n",
+    p2.write_text("code,start_date,end_date\n600001.SH,2026-11-01,2026-12-01\n",
                   encoding="utf-8")
     res = limit.run(con, Context(delist_period_file=str(p2)))
     assert res.metrics["beyond_band_st_delist_period_rows"] == 1
     assert res.metrics["beyond_band_st_rows"] == 0
     # 起始日次日才开始 → 未命中
     p3 = tmp_path / "p_late.csv"
-    p3.write_text("code,start_date,end_date\n000001.SZ,2026-12-02,2026-12-05\n",
+    p3.write_text("code,start_date,end_date\n600001.SH,2026-12-02,2026-12-05\n",
                   encoding="utf-8")
     res = limit.run(con, Context(delist_period_file=str(p3)))
     assert res.metrics["beyond_band_st_delist_period_rows"] == 0
+
+
+# ---------------------------------------------------------------- _band 日期感知
+@pytest.mark.parametrize("code,is_st,trade_date,expected", [
+    # 深市主板 ST：断点两侧
+    ("000001.SZ", True, "2026-07-03", 5.0),
+    ("000001.SZ", True, "2026-07-06", 10.0),
+    # 沪市主板 ST：无放宽证据，恒 5%
+    ("600001.SH", True, "2026-07-03", 5.0),
+    ("600001.SH", True, "2026-07-06", 5.0),
+    # 非 ST 主板
+    ("000001.SZ", False, "2026-07-03", 10.0),
+    ("600001.SH", False, "2026-07-06", 10.0),
+    # 创业板 / 科创板
+    ("300001.SZ", True, "2026-07-03", 20.0),
+    ("301001.SZ", False, "2026-07-06", 20.0),
+    ("302001.SZ", True, "2026-07-06", 20.0),
+    ("688001.SH", False, "2026-07-03", 20.0),
+    ("689001.SH", False, "2026-07-03", 20.0),
+    # 北交所
+    ("830001.BJ", True, "2026-07-03", 30.0),
+    ("920001.BJ", False, "2026-07-06", 30.0),
+])
+def test_band_date_aware(code, is_st, trade_date, expected):
+    assert limit._band(code, is_st, trade_date) == expected
+
+
+def _st_nine_pct_rows(last_date: str) -> list[dict]:
+    """深市主板 ST，6 个平盘交易日后一天涨 9%。"""
+    rows = [stock_row(code="000001.SZ", trade_date=f"2026-06-{d:02d}",
+                      pre_close=10.0, close=10.0, pct_chg=0.0,
+                      open_=10.0, high=10.0, low=10.0, is_st=1)
+            for d in (19, 22, 23, 24, 25, 26)]
+    rows.append(stock_row(code="000001.SZ", trade_date=last_date, pre_close=10.0,
+                          close=10.9, open_=10.5, high=10.9, low=10.4,
+                          pct_chg=9.0, is_st=1))
+    return rows
+
+
+def test_st_beyond_band_before_widen_date_still_flagged(con):
+    """断点前深市主板 ST：9% 越过 5% 上限，仍应报越界。"""
+    insert_rows(con, _st_nine_pct_rows("2026-07-03"))
+    res = limit.run(con, Context())
+    assert res.metrics["beyond_band_st_rows"] == 1
+    f = next(f for f in res.findings if f.kind == "pct_beyond_st_band")
+    assert f.impact["rows"] == 1
+
+
+def test_st_beyond_band_after_widen_date_not_flagged(con):
+    """断点后深市主板 ST：band 为 10%，9% 不再越界（旧口径会报 1 行）。"""
+    insert_rows(con, _st_nine_pct_rows("2026-07-06"))
+    res = limit.run(con, Context())
+    assert res.metrics["beyond_band_st_rows"] == 0
+    assert not any(f.kind == "pct_beyond_st_band" for f in res.findings)
 
 
 def test_resume_after_long_suspension_is_info(con):

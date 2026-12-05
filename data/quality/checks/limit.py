@@ -51,9 +51,16 @@ import json
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from data.limits import limit_band_pct
+
 from .base import CheckResult, Context, Finding, not_suspended_sql, table_exists
 
 # 容差（个百分点）：低价股 1 tick 的涨跌幅可能偏离板别阈值 1pp 以上
+#
+# 注意：这个 SQL 常量**故意保持日期无关**，ST 一律按 5% 算。它只用于筛候选集：
+# 5% 算出的下界（阈值 -2pp）比日期感知的 10% 更宽，是安全超集，不会漏行。
+# 改成日期感知会收窄候选集，反而漏掉断点后 ST 越界的行。真正的 band 判定在
+# Python 里由 ``_band`` → ``data.limits.limit_band_pct`` 按 trade_date 做。
 _BAND = (
     "CASE WHEN substr(code,8,2)='BJ' THEN 30.0 "
     "WHEN substr(code,1,3) IN ('688','689','300','301','302') THEN 20.0 "
@@ -102,13 +109,13 @@ def _where(ctx: Context) -> tuple[str, tuple]:
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", tuple(args)
 
 
-def _band(code: str, is_st: bool) -> float:
-    digits, suffix = code.split(".")
-    if suffix == "BJ":
-        return 30.0
-    if digits.startswith(("688", "689", "300", "301", "302")):
-        return 20.0
-    return 5.0 if is_st else 10.0
+def _band(code: str, is_st: bool, trade_date: str | None = None) -> float:
+    """板别涨跌幅上限（%）。口径唯一来源：``data.limits.limit_band_pct``。
+
+    日期感知：深市主板 ST 自 ``ST_BAND_WIDEN_DATE`` 起由 5% 放宽到 10%。
+    ``trade_date=None`` 按最新口径（深市主板 ST 取 10%）。
+    """
+    return limit_band_pct(code, is_st, trade_date)
 
 
 def _round_price(value: float) -> float:
@@ -284,7 +291,7 @@ def run(con, ctx: Context) -> CheckResult:
         high, low = float(r["high"]), float(r["low"])
         pct = float(r["pct_chg"])
         is_st = bool(r["is_st"])
-        band = _band(code, is_st)
+        band = _band(code, is_st, r["trade_date"])
         up = _round_price(pre * (1 + band / 100.0))
         dn = _round_price(pre * (1 - band / 100.0))
         up_pct = (up / pre - 1) * 100
