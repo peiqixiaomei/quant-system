@@ -7,7 +7,14 @@
 口径：
 - 收益 = 复权收盘价（close × adj_factor）从 T 日收盘到 T+n 日收盘；
 - 超额 = 个股收益 − 同期全市场等权平均收益（同一批有 T+n 数据的股票）；
-- t 值 = 超额均值 / 标准误；胜率 = 绝对收益 > 0 的样本占比；
+- 标准误两种：
+  * **cluster（正确口径）**：按 ``trade_date`` 聚类，同日多条预警共享同一市场冲击，
+    彼此不独立；``se = sqrt(G/(G-1) * Σ_g (Σ_{i∈g}(x_i-mean))²) / N``，
+    G 为触发交易日数；
+  * iid：``se = sd(x)/sqrt(N)``，忽略同日相关性、系统性低估标准误，
+    **仅保留作与历史数字对照**；
+- t 值 = 超额均值 / 标准误（表中 ``t`` 为 iid，``t_cluster`` 为聚类）；
+- 胜率 = 绝对收益 > 0 的样本占比；
 - 市场级规则（symbol=MARKET）只统计市场平均收益与胜率。
 """
 from __future__ import annotations
@@ -105,26 +112,62 @@ class HorizonStat:
     abs_mean: float
     market_mean: float
     excess_mean: float
-    excess_se: float
-    t: float
+    excess_se: float          # iid（仅对照）
+    t: float                  # iid（仅对照）
     win_abs: float
     win_excess: float
+    n_clusters: int = 0
+    excess_se_cluster: float = 0.0
+    t_cluster: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "n": self.n,
+            "n_clusters": self.n_clusters,
             "abs_mean_pct": round(self.abs_mean * 100, 3),
             "market_mean_pct": round(self.market_mean * 100, 3),
             "excess_pct": round(self.excess_mean * 100, 3),
+            # iid：仅作与历史数字对照，勿用于显著性判断。
             "excess_se_pct": round(self.excess_se * 100, 3),
             "t": round(self.t, 2),
+            # cluster：按 trade_date 聚类，正确口径。
+            "excess_se_cluster_pct": round(self.excess_se_cluster * 100, 3),
+            "t_cluster": round(self.t_cluster, 2),
             "win_abs_pct": round(self.win_abs * 100, 1),
             "win_excess_pct": round(self.win_excess * 100, 1),
         }
 
 
-def _horizon_stats(pairs: Sequence[tuple[float, float]]) -> HorizonStat | None:
-    """pairs: [(abs_return, market_return)]。"""
+def cluster_se(excess: Sequence[float], groups: Sequence[str]) -> tuple[float, int]:
+    """按 ``groups``（交易日）聚类的标准误。
+
+    同日多条预警共享同一市场冲击，彼此不独立；把每个交易日的残差和当作一个观测：
+
+        se = sqrt( G/(G-1) * Σ_g (Σ_{i∈g}(x_i - mean))² ) / N
+
+    ``G`` 为簇数（触发交易日数），``N`` 为样本数。``G`` 的 ``G/(G-1)`` 是
+    小样本修正。G<=1 时退化为 0（无法估计）。
+    """
+    n = len(excess)
+    if n == 0:
+        return 0.0, 0
+    mean = sum(excess) / n
+    sums: dict[str, float] = {}
+    for x, g in zip(excess, groups):
+        sums[g] = sums.get(g, 0.0) + (x - mean)
+    g_count = len(sums)
+    if g_count <= 1:
+        return 0.0, g_count
+    ss = sum(s * s for s in sums.values())
+    se = math.sqrt(g_count / (g_count - 1) * ss) / n
+    return se, g_count
+
+
+def _horizon_stats(
+    pairs: Sequence[tuple[float, float]],
+    groups: Sequence[str] | None = None,
+) -> HorizonStat | None:
+    """pairs: [(abs_return, market_return)]；groups: 每条的聚类键（交易日）。"""
     if not pairs:
         return None
     abs_r = [a for a, _ in pairs]
@@ -134,6 +177,12 @@ def _horizon_stats(pairs: Sequence[tuple[float, float]]) -> HorizonStat | None:
     sd = stats.stdev(ex) if n > 1 else 0.0
     se = sd / math.sqrt(n) if n > 1 else 0.0
     t = mean_ex / se if se > 0 else 0.0
+    if groups is not None:
+        if len(groups) != n:
+            raise ValueError("groups 长度必须与 pairs 一致")
+        se_c, g_count = cluster_se(ex, groups)
+    else:
+        se_c, g_count = 0.0, 0
     return HorizonStat(
         n=n,
         abs_mean=sum(abs_r) / n,
@@ -143,6 +192,9 @@ def _horizon_stats(pairs: Sequence[tuple[float, float]]) -> HorizonStat | None:
         t=t,
         win_abs=sum(1 for a in abs_r if a > 0) / n,
         win_excess=sum(1 for e in ex if e > 0) / n,
+        n_clusters=g_count,
+        excess_se_cluster=se_c,
+        t_cluster=mean_ex / se_c if se_c > 0 else 0.0,
     )
 
 
@@ -176,6 +228,7 @@ def replay(
         is_market = bool(alerts) and all(a.symbol == MARKET for a in alerts)
         for n in HORIZONS:
             pairs: list[tuple[float, float]] = []
+            groups: list[str] = []
             # 市场级规则没有横截面超额，改用「全样本无条件市场均值」作对照基准。
             baseline = fwd.baseline(calendar, n) if is_market else None
             for a in alerts:
@@ -185,11 +238,13 @@ def replay(
                 if is_market:
                     if baseline is not None:
                         pairs.append((m, baseline))
+                        groups.append(a.trade_date)
                 else:
                     v = fwd.stock(a.symbol, a.trade_date, n)
                     if v is not None:
                         pairs.append((v, m))
-            hs = _horizon_stats(pairs)
+                        groups.append(a.trade_date)
+            hs = _horizon_stats(pairs, groups)
             if hs is not None:
                 rs.by_horizon[n] = hs.to_dict()
         item = rs.to_dict()
@@ -200,10 +255,14 @@ def replay(
 
 
 def format_markdown(table: Sequence[dict[str, Any]]) -> str:
-    """把回放统计渲染成报告表格（每规则 3 行：1/3/5 日）。"""
+    """把回放统计渲染成报告表格（每规则 3 行：1/3/5 日）。
+
+    ``t``（iid）只作与历史数字对照；显著性看 ``t_cluster``。
+    """
     lines = [
-        "| 规则 id | 范围 | 触发次数 | 触发天数 | 股票数 | 持有期 | 样本数 | 绝对均值 | 同期市场均值 | 超额 | 标准误 | t 值 | 胜率(绝对) | 胜率(超额) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| 规则 id | 范围 | 触发次数 | 触发天数 | 股票数 | 持有期 | 样本数 | 聚类数 | 绝对均值 "
+        "| 同期市场均值 | 超额 | SE(cluster) | t(cluster) | t(iid，仅对照) | 胜率(绝对) | 胜率(超额) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in table:
         for n in HORIZONS:
@@ -212,11 +271,18 @@ def format_markdown(table: Sequence[dict[str, Any]]) -> str:
                 continue
             lines.append(
                 f"| {row['rule_id']} | {row['scope']} | {row['hits']} | {row['hit_days']} | "
-                f"{row['symbols']} | {n}d | {h['n']} | {h['abs_mean_pct']:+.2f}% | "
-                f"{h['market_mean_pct']:+.2f}% | {h['excess_pct']:+.2f}% | "
-                f"{h['excess_se_pct']:.2f}% | {h['t']:+.2f} | {h['win_abs_pct']:.1f}% | "
+                f"{row['symbols']} | {n}d | {h['n']} | {h['n_clusters']} | "
+                f"{h['abs_mean_pct']:+.2f}% | {h['market_mean_pct']:+.2f}% | "
+                f"{h['excess_pct']:+.2f}% | {h['excess_se_cluster_pct']:.2f}% | "
+                f"{h['t_cluster']:+.2f} | {h['t']:+.2f} | {h['win_abs_pct']:.1f}% | "
                 f"{h['win_excess_pct']:.1f}% |"
             )
+    lines.append("")
+    lines.append(
+        "注：t 值为按 trade_date 聚类的标准误（同日多条预警共享市场冲击，彼此不独立）；"
+        "t(iid，仅对照) 列忽略同日相关性、系统性低估标准误，只用于与历史数字对照，"
+        "显著性以 t(cluster) 为准。"
+    )
     return "\n".join(lines)
 
 
