@@ -13,10 +13,33 @@
    未提供清单时行为不变，全部 WARN，并在消息里分别给出「降级 0 行 / 仍 WARN M 行」。
 3. **涨停但涨幅远小于阈值**（WARN）：标记为涨停/跌停，但实际涨幅比理论限价低
    1 个百分点以上。
+4. **band 模型过期**（WARN/ERROR）：主板 ST 的价格实际遵守 10% 上限，而代码按
+   ``is_st`` 推算成 5%。**只报口径过期，绝不改 is_st、不改任何数据。**
+
+   ``ST_BAND_WIDEN_DATE = "2026-07-06"`` 起深市主板 ST 的涨跌幅限制由 5% 放宽到
+   10%（价格上限在该日切换，两个独立数据源同时验证：日线 high 与
+   ``limit_up_pool`` 的触板口径）。canonical 数据与 ``is_st`` 本身是对的，错的是
+   把 band 硬编码成 ``ST → 5%`` 的模型，因此 ``is_limit_up`` / ``is_limit_down``
+   在该日之后被系统性错标。
+
+   判定：候选为**深市**主板（``.SZ``、非 300/301/302）、``is_st=1``、``adj_factor=1.0``、
+   非停牌、``pre_close>0`` 的行。沪市不参与：canonical 里 SH 仅 5 个码、``is_st=1``
+   的行数为 0，没有沪市 ST 证据，按 10% 期望判会造出无法证伪的 finding。
+   若 ``high > 5% 限价 + tol`` 且 ``high <= 10% 限价 + tol``，该行证明当日限制
+   >5% 且 ≤10% → ``band_model_stale``（WARN）；若 ``high > 10% 限价 + tol`` →
+   ``band_model_impossible``（ERROR，说明 ST 身份与价格带宽真的不符，例如 ST 却在
+   20% 板）。容差用比率 ``tol_pp = 0.011 / pre_close * 100 + 0.05``，避免低价股
+   1 tick 误判。
+
+   与子检查 2 的关系：``pct_beyond_st_band`` 按**单行**是否越过 5% 阈值报，
+   ``band_model_stale`` 按**码聚合 + 价格上限证明**报模型口径过期，两者对同一批数据
+   同时命中是**预期行为**，不是重复。前者回答「这行越界了吗」，后者回答「整个 band
+   模型是不是过期了」；保留两条，不为了去重删掉前者。
 
 实现要点：理论涨跌停价用 ``Decimal`` + ROUND_HALF_UP 计算（与
 ``data/migrate/common.py`` 的 ``round_price`` 完全一致）。不能用 SQLite ``ROUND``：
-其浮点实现会把 2.565 算成 2.56（正确应为 2.57），制造大量假阳性。
+其浮点实现会把 2.565 算成 2.56（正确应为 2.57），制造大量假阳性。用错误判据在
+2026-07-06 前的 ST 段会得到 190 行 / 97 码假阳性，真实越界是 0 行。
 为控制成本，只把「已标记涨跌停」或「涨幅接近/越过板别阈值」的行取到 Python 重算。
 
 停牌行（volume<=0 / 空串）全部跳过。
@@ -33,7 +56,7 @@ from .base import CheckResult, Context, Finding, not_suspended_sql, table_exists
 # 容差（个百分点）：低价股 1 tick 的涨跌幅可能偏离板别阈值 1pp 以上
 _BAND = (
     "CASE WHEN substr(code,8,2)='BJ' THEN 30.0 "
-    "WHEN substr(code,1,3) IN ('688','689','300','301') THEN 20.0 "
+    "WHEN substr(code,1,3) IN ('688','689','300','301','302') THEN 20.0 "
     "WHEN COALESCE(is_st,0)=1 THEN 5.0 ELSE 10.0 END"
 )
 _BASE = (
@@ -48,6 +71,24 @@ _CANDIDATE = (
 )
 _COLS = ("code", "trade_date", "open", "high", "low", "close", "pre_close",
          "pct_chg", "is_st", "is_limit_up", "is_limit_down")
+
+# 深市主板 ST 涨跌幅限制由 5% 放宽到 10% 的断点日（单日切换）。
+# 依据：价格上限在该日切换，日线 high 与 limit_up_pool 的触板口径两个独立数据源
+# 同时验证——前段停在 ~5%，后段出现 5.5%~10%。
+ST_BAND_WIDEN_DATE = "2026-07-06"
+
+# band_model_stale 的候选范围：**仅深市**主板（非创业板/科创板）ST、未复权、非停牌。
+# 沪市不参与：canonical 里 SH 仅 5 个码、is_st=1 的行数为 0，没有任何沪市 ST 证据，
+# 按 10% 期望去判会造出无法证伪的 finding。
+# high > pre_close*1.03 只是安全下界（5% 限价 + 至少 1 tick 容差必然高于 1.03 倍），
+# 真正的判定在 Python 里用 Decimal 限价做。
+_MAIN_BOARD_ST = (
+    f"{not_suspended_sql()} AND pre_close > 0 AND high IS NOT NULL "
+    f"AND COALESCE(is_st,0)=1 AND adj_factor = 1.0 "
+    f"AND substr(code,8,2) = 'SZ' "
+    f"AND substr(code,1,3) NOT IN ('300','301','302') "
+    f"AND high > pre_close * 1.03"
+)
 
 
 def _where(ctx: Context) -> tuple[str, tuple]:
@@ -65,7 +106,7 @@ def _band(code: str, is_st: bool) -> float:
     digits, suffix = code.split(".")
     if suffix == "BJ":
         return 30.0
-    if digits.startswith(("688", "689", "300", "301")):
+    if digits.startswith(("688", "689", "300", "301", "302")):
         return 20.0
     return 5.0 if is_st else 10.0
 
@@ -144,6 +185,73 @@ def _impact(rows) -> dict:
             "days": len({r["trade_date"] for r in rows})}
 
 
+def _stale_tol_pp(pre_close: float) -> float:
+    """band_model_stale 容差（pp）：按 1 tick 在 pre_close 上折合的比率 + 0.05。"""
+    return 0.011 / pre_close * 100.0 + 0.05
+
+
+def _sample_row(r: dict) -> dict:
+    pre = float(r["pre_close"])
+    return {
+        "code": r["code"], "trade_date": r["trade_date"],
+        "pre_close": pre, "high": r["high"], "close": r["close"],
+        "limit_up_5pct": _round_price(pre * 1.05),
+        "limit_up_10pct": _round_price(pre * 1.10),
+        "tol_pp": round(_stale_tol_pp(pre), 3),
+        "sealed_10pct": abs(float(r["close"]) - _round_price(pre * 1.10)) < 1e-9
+                        and abs(float(r["close"]) - float(r["high"])) < 1e-9,
+    }
+
+
+def _aggregate_by_code(rows: list[dict], ctx: Context
+                       ) -> tuple[list[dict], list[dict], int, int]:
+    """按 code 聚合：行数 >=5 的单列（含 1~3 条样本），<5 的只计数。
+
+    返回 (listed, top_codes, collapsed_codes, collapsed_rows)。``top_codes`` 是
+    全部码的轻量汇总（行数降序，截断到 ctx.samples），让被折叠的码也能被看到。
+    listed 为空时返回空列表，由调用方补一条汇总样本，保证 samples 非空。
+    """
+    by_code: dict[str, list[dict]] = {}
+    for r in rows:
+        by_code.setdefault(r["code"], []).append(r)
+    listed, collapsed_codes, collapsed_rows = [], 0, 0
+    rollup = []
+    for code in sorted(by_code):
+        rs = sorted(by_code[code], key=lambda x: x["trade_date"])
+        entry = {"code": code, "rows": len(rs),
+                 "first_date": rs[0]["trade_date"],
+                 "last_date": rs[-1]["trade_date"],
+                 "samples": [_sample_row(x) for x in rs[:3]]}
+        rollup.append(entry)
+        if len(rs) < 5:
+            collapsed_codes += 1
+            collapsed_rows += len(rs)
+            continue
+        listed.append(entry)
+    rollup.sort(key=lambda x: (-x["rows"], x["code"]))
+    listed.sort(key=lambda x: (-x["rows"], x["code"]))
+    return listed, rollup[: ctx.samples], collapsed_codes, collapsed_rows
+
+
+def _stale_fallback_sample(rows: list[dict]) -> dict:
+    rs = sorted(rows, key=lambda x: (x["code"], x["trade_date"]))
+    return {
+        "code": "(collapsed)", "codes": len({r["code"] for r in rs}),
+        "rows": len(rs),
+        "samples": [_sample_row(x) for x in rs[:3]],
+    }
+
+
+def _stale_impact(rows: list[dict], collapsed_codes: int) -> dict:
+    dates = sorted(r["trade_date"] for r in rows)
+    return {
+        "rows": len(rows), "codes": len({r["code"] for r in rows}),
+        "date_start": dates[0] if dates else None,
+        "date_end": dates[-1] if dates else None,
+        "collapsed_codes": collapsed_codes,
+    }
+
+
 def run(con, ctx: Context) -> CheckResult:
     res = CheckResult(id="limit_flags", title="涨跌停判定与当日涨跌幅合理性")
     if not table_exists(con, "stock_daily"):
@@ -211,8 +319,44 @@ def run(con, ctx: Context) -> CheckResult:
         elif bool(r["is_limit_down"]) and pct > dn_pct + sus_tol:
             suspicious.append(row)
 
+    # --- 子检查 4：band 模型过期 -------------------------------------------
+    stale_where, stale_args = _where(ctx)
+    stale_extra = " AND " if stale_where else " WHERE "
+    stale_rows = con.execute(
+        f"SELECT code, trade_date, pre_close, high, close, is_st "
+        f"FROM stock_daily{stale_where}{stale_extra}{_MAIN_BOARD_ST}", stale_args
+    ).fetchall()
+    stale, impossible = [], []
+    for r in stale_rows:
+        pre = float(r["pre_close"])
+        high = float(r["high"])
+        tol = _stale_tol_pp(pre)
+        up5 = _round_price(pre * 1.05)
+        up10 = _round_price(pre * 1.10)
+        up5_pct = (up5 / pre - 1) * 100
+        up10_pct = (up10 / pre - 1) * 100
+        high_pct = (high / pre - 1) * 100
+        row = dict(r)
+        if high_pct > up10_pct + tol:
+            impossible.append(row)
+        elif high_pct > up5_pct + tol:
+            stale.append(row)
+
+    (stale_listed, stale_top, stale_collapsed_codes,
+     stale_collapsed_rows) = _aggregate_by_code(stale, ctx)
+    (imp_listed, imp_top, imp_collapsed_codes,
+     imp_collapsed_rows) = _aggregate_by_code(impossible, ctx)
+
     res.metrics = {
         "candidate_rows": len(rows),
+        "band_model_stale_candidate_rows": len(stale_rows),
+        "band_model_stale_rows": len(stale),
+        "band_model_stale_codes": len({r["code"] for r in stale}),
+        "band_model_stale_collapsed_codes": stale_collapsed_codes,
+        "band_model_stale_collapsed_rows": stale_collapsed_rows,
+        "band_model_impossible_rows": len(impossible),
+        "band_model_impossible_codes": len({r["code"] for r in impossible}),
+        "band_model_impossible_collapsed_codes": imp_collapsed_codes,
         "flag_mismatch_rows": len(mismatch),
         "beyond_band_rows": len(beyond_nonst) + len(beyond_st) + len(delist_ok),
         "beyond_band_nonst_rows": len(beyond_nonst),
@@ -288,6 +432,47 @@ def run(con, ctx: Context) -> CheckResult:
             message=f"{len(suspicious)} 行标记涨停/跌停但涨幅比理论限价低 1 个百分点以上",
             impact=_impact(suspicious),
             samples=[dict(r) for r in suspicious[: ctx.samples]],
+        ))
+    def _stale_samples(listed, top):
+        # 行数 >=5 的码单列；若一个都没有，退化为按行数取 top，避免样本为空。
+        src = listed if listed else top
+        shown = src[: ctx.samples]
+        return shown, max(0, len(src) - len(shown)), len(src)
+
+    if stale:
+        samples, truncated, total_codes = _stale_samples(stale_listed, stale_top)
+        imp = _stale_impact(stale, stale_collapsed_codes)
+        imp.update({"listed_codes": len(stale_listed),
+                    "truncated_codes": truncated, "sampled_codes": total_codes})
+        res.add(Finding(
+            check_id=res.id, kind="band_model_stale", severity="WARN",
+            entity="st_main_board",
+            message=(f"{len(stale)} 行（{imp['codes']} 码）主板 ST 价格越过 5% 上限但"
+                     f"未越过 10% 上限：按 ST 推算应为 5%，实际价格遵守 10% 上限，"
+                     f"疑似 band 模型过期（{ST_BAND_WIDEN_DATE} 起深市主板 ST 放宽到 10%）。"
+                     f"另有 {stale_collapsed_codes} 码越界行数 <5 已折叠仅计数"
+                     f"（共 {stale_collapsed_rows} 行）；"
+                     f"样本给出 {len(samples)}/{total_codes} 码"
+                     + (f"，另有 {truncated} 码因 ctx.samples 截断" if truncated else "")
+                     + "。"),
+            impact=imp,
+            samples=samples or [_stale_fallback_sample(stale)],
+            note=("只报口径过期，不改 is_st、不改任何数据；is_limit_up/down 在该断点后"
+                  "被系统性错标，需在回填收尾时统一重算（restamp_limit_flags），本检查不做"),
+        ))
+    if impossible:
+        samples, truncated, total_codes = _stale_samples(imp_listed, imp_top)
+        imp = _stale_impact(impossible, imp_collapsed_codes)
+        imp.update({"listed_codes": len(imp_listed),
+                    "truncated_codes": truncated, "sampled_codes": total_codes})
+        res.add(Finding(
+            check_id=res.id, kind="band_model_impossible", severity="ERROR",
+            entity="st_main_board",
+            message=(f"{len(impossible)} 行（{imp['codes']} 码）主板 ST 的 high 越过 10% 上限："
+                     "band 模型过期无法解释，ST 身份与价格带宽真的不符（疑似 is_st 标记错）"),
+            impact=imp,
+            samples=samples or [_stale_fallback_sample(impossible)],
+            note="ST 却在 20% 板等情形；需人工核对 is_st 来源",
         ))
     if not res.findings:
         res.notes.append("标记与价格一致，未发现越过板别上限的交易日")

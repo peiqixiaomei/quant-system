@@ -179,3 +179,97 @@ def test_ipo_first_five_days_excluded(con):
     ])
     res = limit.run(con, Context())
     assert not any(f.kind == "pct_beyond_band" for f in res.findings)
+
+
+# ---------------------------------------------------------------- band_model_stale
+def _st_stale_row(code="000001.SZ", trade_date="2026-07-06", pre_close=10.0,
+                  high=10.8, close=10.5):
+    return stock_row(code=code, trade_date=trade_date, pre_close=pre_close,
+                     close=close, open_=pre_close, high=high, low=pre_close,
+                     is_st=1, adj_factor=1.0)
+
+
+def _stale_finding(res, kind="band_model_stale"):
+    return next((f for f in res.findings if f.kind == kind), None)
+
+
+def test_band_stale_old_band_5pct_ok(con):
+    """旧口径：2026-07-03 high 恰好封在 5% 限价 → 不报。"""
+    insert_rows(con, [_st_stale_row(trade_date="2026-07-03", pre_close=10.0,
+                                    high=10.5, close=10.5)])
+    res = limit.run(con, Context())
+    assert _stale_finding(res) is None
+    assert res.metrics["band_model_stale_rows"] == 0
+
+
+def test_band_stale_new_band_warn(con):
+    """新口径：2026-07-06 high 越过 5% 但 ≤10% → WARN 且列出该码。"""
+    insert_rows(con, [_st_stale_row(trade_date="2026-07-06", high=10.8)])
+    res = limit.run(con, Context())
+    f = _stale_finding(res)
+    assert f is not None and f.severity == "WARN"
+    assert "疑似 band 模型过期" in f.message
+    assert f.impact["codes"] == 1 and f.impact["rows"] == 1
+    assert f.impact["date_start"] == "2026-07-06"
+    assert any(s.get("code") == "000001.SZ" for s in f.samples)
+
+
+def test_band_stale_impossible_is_error(con):
+    """high 越过 10% 上限 → ERROR。"""
+    insert_rows(con, [_st_stale_row(trade_date="2026-07-06", high=11.2,
+                                    close=11.2)])
+    res = limit.run(con, Context())
+    f = _stale_finding(res, "band_model_impossible")
+    assert f is not None and f.severity == "ERROR"
+    assert _stale_finding(res) is None
+    assert res.metrics["band_model_impossible_rows"] == 1
+
+
+def test_band_stale_float_rounding_regression(con):
+    """pre_close=0.90, high=0.95 → 恰好 5% 上限，不报（防 SQLite ROUND 浮点）。"""
+    insert_rows(con, [_st_stale_row(trade_date="2026-07-03", pre_close=0.90,
+                                    high=0.95, close=0.95)])
+    res = limit.run(con, Context())
+    assert _stale_finding(res) is None
+    assert res.metrics["band_model_stale_rows"] == 0
+
+
+def test_band_stale_boundaries_excluded(con):
+    """is_st=0 / 创业板 ST / 沪市 ST / 停牌 均不参与。"""
+    insert_rows(con, [
+        stock_row(code="000002.SZ", trade_date="2026-07-06", pre_close=10.0,
+                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=0),
+        stock_row(code="300001.SZ", trade_date="2026-07-06", pre_close=10.0,
+                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
+        # 沪市 ST：无证据，不按 10% 期望判，避免无法证伪的 finding
+        stock_row(code="600001.SH", trade_date="2026-07-06", pre_close=10.0,
+                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
+        # 302 创业板 ST：20% 板，不参与 5%→10% 判定
+        stock_row(code="302001.SZ", trade_date="2026-07-06", pre_close=10.0,
+                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
+        stock_row(code="000003.SZ", trade_date="2026-07-06", pre_close=10.0,
+                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1, volume=0),
+    ])
+    res = limit.run(con, Context())
+    assert _stale_finding(res) is None
+    assert _stale_finding(res, "band_model_impossible") is None
+    assert res.metrics["band_model_stale_candidate_rows"] == 0
+
+
+def test_band_stale_aggregation_and_collapse(con):
+    """2 行越界的码只计数不单列；6 行的码单列。"""
+    rows = [_st_stale_row(code="000001.SZ", trade_date=f"2026-07-{d:02d}",
+                          high=10.8, close=10.5)
+            for d in (6, 7, 8, 9, 10, 13)]
+    rows += [_st_stale_row(code="000002.SZ", trade_date=f"2026-07-{d:02d}",
+                           high=10.8, close=10.5) for d in (6, 7)]
+    insert_rows(con, rows)
+    res = limit.run(con, Context())
+    f = _stale_finding(res)
+    assert f is not None
+    assert f.impact["rows"] == 8 and f.impact["codes"] == 2
+    assert f.impact["collapsed_codes"] == 1
+    listed = [s["code"] for s in f.samples if s.get("code") not in (None, "(collapsed)")]
+    assert listed == ["000001.SZ"]
+    assert f.samples[0]["rows"] == 6
+    assert len(f.samples[0]["samples"]) == 3
