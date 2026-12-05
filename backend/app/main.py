@@ -1,13 +1,17 @@
-"""FastAPI 应用：三接口按 contracts/openapi.yaml。"""
+"""FastAPI 应用：三接口 + /signals，按 contracts/openapi.yaml。"""
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
+from datetime import date as Date
 
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 
 from . import db
 from .buckets import BUCKETS, histogram
+from . import signals_api
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -51,3 +55,57 @@ def market_breadth(date: str = Query(..., description="交易日 YYYY-MM-DD")):
         "buckets": buckets,
         "sum_matches_sample": sum(buckets.values()) == len(vals),
     }
+
+
+# ---------------------------------------------------------------- /signals
+class SignalRunRequest(BaseModel):
+    """POST /signals/{id}/run 请求体：date 必填，params 可选覆盖信号默认参数。"""
+
+    date: str = Field(..., description="as-of 交易日 YYYY-MM-DD")
+    params: dict = Field(default_factory=dict, description="信号参数覆盖")
+
+    @field_validator("date")
+    @classmethod
+    def _valid_date(cls, v: str) -> str:
+        try:
+            Date.fromisoformat(v)
+        except ValueError as exc:
+            raise ValueError("date 必须是 YYYY-MM-DD") from exc
+        return v
+
+
+def _signal_db() -> str:
+    """信号计算用的 canonical SQLite 库（只读）。"""
+    path = os.environ.get("QUANT_SOURCE_DB") or str(db.SOURCE_SQLITE)
+    if not os.path.exists(path):
+        raise HTTPException(503, f"signal source db not found: {path}")
+    return path
+
+
+def _aux_db() -> str | None:
+    """可选补充库（ST/行业），与 signals.runner --aux-db 同义。"""
+    path = os.environ.get("QUANT_AUX_DB")
+    return path if path and os.path.exists(path) else None
+
+
+@app.get("/signals")
+def signals_list():
+    # 契约：列表；前端 T8 按 Signal[] 消费，故返回裸数组。
+    return signals_api.list_signals()
+
+
+@app.post("/signals/{id}/run")
+def signals_run(id: str, body: SignalRunRequest):
+    try:
+        data = signals_api.run_signal(
+            id,
+            body.date,
+            overrides=body.params,
+            db_path=_signal_db(),
+            aux_db=_aux_db(),
+        )
+    except signals_api.UnknownSignal:
+        raise HTTPException(404, f"unknown signal: {id}")
+    except signals_api.SignalError as exc:
+        raise HTTPException(422, f"signal error: {exc}")
+    return data
