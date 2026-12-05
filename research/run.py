@@ -2,8 +2,11 @@
 
 Example::
 
+    python -m research.export \
+        --src ~/orca/quant-data/quant.db \
+        --dst /tmp/snapshot-20261206.db
     python -m research.run \
-        --snapshot %TEMP%/factor-research-<ts>.db \
+        --snapshot /tmp/snapshot-20261206.db \
         --out research/docs/factor-report-20261205.md
 
 Every number in the report comes from this run; nothing is typed by hand.
@@ -36,7 +39,6 @@ from research.neutralize import (
     size_residual,
 )
 
-DEFAULT_SNAPSHOT = Path.home() / "orca/quant-data/quant.db"
 REPORT_DIR = Path(__file__).resolve().parent / "docs"
 
 
@@ -264,7 +266,16 @@ def run_study(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
+    parser.add_argument(
+        "--snapshot",
+        type=Path,
+        required=True,
+        help=(
+            "immutable snapshot file that must already exist and is no longer "
+            "written to (create it with `python -m research.export` or "
+            "`export_snapshot`); do not point this at a live database"
+        ),
+    )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--json-out", type=Path, default=None)
     args = parser.parse_args(argv)

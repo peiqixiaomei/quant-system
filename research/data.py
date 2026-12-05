@@ -84,14 +84,18 @@ def _sha256(path: Path, chunk: int = 1 << 20) -> str:
 
 
 def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
-    """Read row/date/code counts and checksum from a snapshot (read-only)."""
+    """Read row/date/code counts and checksum from a snapshot (read-only).
+
+    ``sha256`` hashes the bytes of the main database file only.  It is a
+    content fingerprint **only for a single-file snapshot with no WAL**: on a
+    database that is still being written, pending ``-wal`` pages are not part
+    of the main file, so the hash does not cover the visible content.  Files
+    produced by :func:`export_snapshot` satisfy that precondition.
+    """
     p = Path(path)
     con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
     try:
-        rows, codes, start, end = con.execute(
-            "SELECT COUNT(*), COUNT(DISTINCT code), MIN(trade_date), MAX(trade_date) "
-            "FROM stock_daily"
-        ).fetchone()
+        rows, codes, start, end = _counts(con)
     finally:
         con.close()
     stat = p.stat()
@@ -105,6 +109,53 @@ def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
         sha256=_sha256(p),
         size_bytes=stat.st_size,
     )
+
+
+def _counts(con: sqlite3.Connection) -> tuple[int, int, str, str]:
+    rows, codes, start, end = con.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT code), MIN(trade_date), MAX(trade_date) "
+        "FROM stock_daily"
+    ).fetchone()
+    return int(rows), int(codes), str(start), str(end)
+
+
+def export_snapshot(src: str | Path, dst: str | Path) -> SnapshotInfo:
+    """Copy a live SQLite database into an immutable single-file snapshot.
+
+    ``src`` is opened read-only and copied with ``VACUUM INTO``, so no write
+    lock is taken and uncheckpointed WAL pages are folded into ``dst``.  The
+    destination must not exist; it is never overwritten.  After copying, the
+    row/code/date counts of ``dst`` are compared with ``src`` and a mismatch
+    deletes ``dst`` and raises.
+    """
+    source = Path(src)
+    target = Path(dst)
+    if not source.is_file():
+        raise FileNotFoundError(f"source database not found: {source}")
+    if target.exists():
+        raise FileExistsError(f"destination snapshot already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    con = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+    try:
+        expected = _counts(con)
+        con.execute("VACUUM INTO ?", (str(target),))
+    finally:
+        con.close()
+
+    try:
+        info = snapshot_info(target)
+        actual = (info.rows, info.codes, info.start, info.end)
+        if actual != expected:
+            raise ValueError(
+                "snapshot self-check failed: "
+                f"source rows/codes/start/end={expected}, "
+                f"exported={actual}"
+            )
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return info
 
 
 def _coerce_frame(frame: pd.DataFrame) -> pd.DataFrame:
