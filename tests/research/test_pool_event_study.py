@@ -1,0 +1,488 @@
+"""Pool event study: ladder rates, break rate, H1 sampling and accounting."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine.matcher import FeeModel
+from research.pool_study import (
+    H1Config,
+    PoolData,
+    break_rate,
+    build_h1_sample,
+    cusum_breakpoint,
+    h1_test,
+    ladder_base_rates,
+    load_pool,
+    net_returns,
+    next_day_outcomes,
+    rolling_break_rate,
+)
+
+CAL = pd.bdate_range("2024-01-01", periods=40)
+
+
+def _pool(rows: list[tuple[str, str, str, int | None]]) -> PoolData:
+    frame = pd.DataFrame(rows, columns=["code", "trade_date", "limit_type", "board_count"])
+    frame["trade_date"] = pd.to_datetime(frame["trade_date"])
+    frame["first_time"] = None
+    frame["last_time"] = None
+    return PoolData(pool=frame, calendar=CAL)
+
+
+def _calendar_gap_pool() -> PoolData:
+    """Promotion must use the trading calendar, not the pool's own dates."""
+    day = {d: str(d.date()) for d in CAL[:6]}
+    rows = [
+        ("000001.SZ", day[CAL[0]], "up", 1),
+        # CAL[1] has no pool rows at all: a hole, so CAL[0] rows are unobservable.
+        ("000001.SZ", day[CAL[2]], "up", 2),
+        ("000002.SZ", day[CAL[0]], "up", 1),
+        ("000002.SZ", day[CAL[2]], "up", 2),
+        # A later pair with no hole between them is the observable case.
+        ("000003.SZ", day[CAL[2]], "up", 1),
+        ("000003.SZ", day[CAL[3]], "up", 2),
+    ]
+    return _pool(rows)
+
+
+def test_promotion_skips_rows_whose_next_day_is_a_pool_hole():
+    data = _calendar_gap_pool()
+    table = ladder_base_rates(data).set_index("board")
+    # CAL[0] rows look "unpromoted" only because CAL[1] was never captured, so
+    # they are dropped rather than counted as failures.
+    assert table.loc[1, "n"] == 1
+    assert table.loc[1, "promoted"] == 1
+    assert table.loc[1, "rate"] == pytest.approx(1.0)
+    assert table.attrs["unobservable"] == 2
+
+
+def test_promotion_requires_exactly_k_plus_one():
+    day = {d: str(d.date()) for d in CAL[:4]}
+    data = _pool(
+        [
+            ("000001.SZ", day[CAL[0]], "up", 2),
+            ("000001.SZ", day[CAL[1]], "up", 5),  # jumped two boards
+        ]
+    )
+    table = ladder_base_rates(data).set_index("board")
+    assert table.loc[2, "promoted"] == 0
+
+
+def test_last_calendar_day_is_dropped_not_counted_as_failure():
+    data = _pool(
+        [
+            ("000001.SZ", str(CAL[0].date()), "up", 1),
+            ("000001.SZ", str(CAL[1].date()), "up", 2),
+            ("000002.SZ", str(CAL[-1].date()), "up", 1),  # no next day: unobservable
+        ]
+    )
+    table = ladder_base_rates(data).set_index("board")
+    # Only the CAL[0] row is scored; the CAL[-1] row has no observable outcome.
+    assert table.loc[1, "n"] == 1
+    assert table.loc[1, "promoted"] == 1
+
+
+def test_break_rate_excludes_down_and_ignores_days_before_up_starts():
+    day = {d: str(d.date()) for d in CAL[:5]}
+    data = _pool(
+        [
+            # Only break rows before up starts: must not enter the ratio.
+            ("000001.SZ", day[CAL[0]], "break", None),
+            ("000002.SZ", day[CAL[0]], "break", None),
+            ("000001.SZ", day[CAL[1]], "up", 1),
+            ("000002.SZ", day[CAL[1]], "break", None),
+            ("000003.SZ", day[CAL[1]], "down", None),
+        ]
+    )
+    yearly = break_rate(data, by="year")
+    assert len(yearly) == 1
+    assert int(yearly.iloc[0]["up"]) == 1
+    assert int(yearly.iloc[0]["break"]) == 1
+    assert yearly.iloc[0]["break_rate"] == pytest.approx(0.5)
+
+
+def test_break_rate_has_no_rows_before_the_pool_starts():
+    day = {d: str(d.date()) for d in CAL[:2]}
+    data = _pool([("000001.SZ", day[CAL[1]], "up", 1)])
+    yearly = break_rate(data, by="year")
+    assert len(yearly) == 1
+
+
+def test_rolling_break_rate_is_nan_until_full_window():
+    rows = []
+    for i, d in enumerate(CAL[:30]):
+        rows.append(("000001.SZ", str(d.date()), "up", 1))
+        if i % 2 == 0:
+            rows.append(("000002.SZ", str(d.date()), "break", None))
+    data = _pool(rows)
+    rolling = rolling_break_rate(data, window=10)
+    assert rolling.iloc[:9].isna().all()
+    assert rolling.iloc[9:].notna().any()
+
+
+def test_cusum_breakpoint_finds_a_clean_shift():
+    values = [0.6] * 30 + [0.4] * 30
+    found = cusum_breakpoint(values)
+    assert found["index"] == 30
+    assert found["left_mean"] == pytest.approx(0.6)
+    assert found["right_mean"] == pytest.approx(0.4)
+
+
+def test_cusum_needs_enough_points():
+    found = cusum_breakpoint([0.5] * 5)
+    assert found["index"] is None
+    assert found["reason"] == "too few points"
+
+
+def _entry_frame() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Wide opens and long-form bars for a single 3-board candidate."""
+    codes = ["000001.SZ", "000002.SZ"]
+    opens = pd.DataFrame(index=CAL, columns=codes, dtype=float)
+    opens.loc[:, :] = 10.0
+    # Candidate rises 10% over the holding window; the market is flat.
+    opens.loc[CAL[6], "000001.SZ"] = 11.0
+    long = []
+    for code in codes:
+        for d in CAL:
+            px = float(opens.loc[d, code])
+            long.append(
+                {
+                    "code": code,
+                    "trade_date": d,
+                    "open": px,
+                    "pre_close": px,
+                    "is_st": 0,
+                }
+            )
+    long_df = pd.DataFrame(long).set_index(["code", "trade_date"]).sort_index()
+    return opens, long_df
+
+
+def _one_candidate(day_index: int = 0, board: int = 3) -> PoolData:
+    data = _pool([("000001.SZ", str(CAL[day_index].date()), "up", board)])
+    # Give the market a second name so the benchmark is defined.
+    extra = pd.DataFrame(
+        [{"code": "000002.SZ", "trade_date": CAL[day_index], "limit_type": "up", "board_count": 1,
+          "first_time": None, "last_time": None}]
+    )
+    return PoolData(pool=pd.concat([data.pool, extra], ignore_index=True), calendar=CAL)
+
+
+def test_h1_sample_filters_and_accounts_for_every_drop():
+    opens, long_df = _entry_frame()
+    data = _one_candidate()
+    cfg = H1Config()
+    sample, counts = build_h1_sample(
+        data, opens, long_df, cfg, start=str(CAL[0].date()), end=str(CAL[-1].date())
+    )
+    assert counts["pool_candidates"] == 1
+    assert counts["entered"] == len(sample) == 1
+    assert counts["dropped_no_entry_bar"] == 0
+    assert sample.iloc[0]["board"] == 3
+    assert sample.iloc[0]["entry_date"] == CAL[1]
+    assert sample.iloc[0]["exit_date"] == CAL[6]
+    assert sample.iloc[0]["gross_return"] == pytest.approx(0.10)
+
+
+def test_h1_rejects_entries_that_open_at_the_limit_up_price():
+    opens, long_df = _entry_frame()
+    long_df = long_df.copy()
+    # T+1 opens at exactly +10%: the matcher would refuse this buy.
+    long_df.loc[("000001.SZ", CAL[1]), "open"] = 11.0
+    long_df.loc[("000001.SZ", CAL[1]), "pre_close"] = 10.0
+    data = _one_candidate()
+    cfg = H1Config()
+    sample, counts = build_h1_sample(
+        data, opens, long_df, cfg, start=str(CAL[0].date()), end=str(CAL[-1].date())
+    )
+    assert counts["dropped_limit_up_open"] == 1
+    assert sample.empty
+
+
+def test_h1_uses_only_board_min_and_above():
+    opens, long_df = _entry_frame()
+    data = _one_candidate(board=2)
+    cfg = H1Config()
+    sample, counts = build_h1_sample(
+        data, opens, long_df, cfg, start=str(CAL[0].date()), end=str(CAL[-1].date())
+    )
+    assert counts["pool_candidates"] == 0
+    assert sample.empty
+
+
+def test_h1_insufficient_sample_when_nothing_enters():
+    result = h1_test(pd.DataFrame(), FeeModel(), H1Config())
+    assert result["status"] == "insufficient_sample"
+    assert result["n"] == 0
+
+
+def test_h1_pass_requires_both_significance_and_negative_mean():
+    cfg = H1Config()
+    base = {
+        "code": "000001.SZ",
+        "signal_date": CAL[0],
+        "entry_date": CAL[1],
+        "exit_date": CAL[6],
+        "board": 3,
+        "entry_open": 10.0,
+        "exit_open": 9.0,
+        "gross_return": -0.10,
+        "benchmark": 0.0,
+    }
+    rng = np.random.default_rng(7)
+    # A constant series has zero HAC variance, which the engine treats as
+    # untestable (t=0, p=1).  Use a noisy but clearly negative sample.
+    exits = 9.0 + rng.normal(0.0, 0.15, size=60)
+    losing = pd.DataFrame([{**base, "code": f"{i:06d}.SZ"} for i in range(60)])
+    losing["exit_open"] = exits
+    losing["gross_return"] = exits / 10.0 - 1
+    result = h1_test(losing, FeeModel(), cfg)
+    assert result["mean_excess"] < 0
+    assert result["status"] == "tested_pass"
+
+    winning = losing.copy()
+    winning["exit_open"] = 11.0 + rng.normal(0.0, 0.15, size=60)
+    winning["gross_return"] = winning["exit_open"] / 10.0 - 1
+    result = h1_test(winning, FeeModel(), cfg)
+    assert result["mean_excess"] > 0
+    assert result["status"] == "tested_fail"
+
+
+def test_net_returns_are_below_gross_by_costs():
+    sample = pd.DataFrame(
+        {
+            "entry_open": [10.0] * 5,
+            "exit_open": [10.0] * 5,
+            "gross_return": [0.0] * 5,
+        }
+    )
+    net = net_returns(sample, FeeModel(), 5.0)
+    assert (net < 0).all()
+    # Slippage alone is 2*5bps; fees add more on top.
+    assert (net < -0.001).all()
+
+
+def _write_db(path: Path, pool: pd.DataFrame, bars: pd.DataFrame) -> Path:
+    con = sqlite3.connect(path)
+    try:
+        pool.to_sql("limit_up_pool", con, index=False, if_exists="replace")
+        bars.to_sql("stock_daily", con, index=False, if_exists="replace")
+        con.execute("CREATE TABLE stock_industry (code TEXT, sector_code TEXT)")
+        con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def test_load_pool_reads_both_tables_and_marks_missing_days(tmp_path: Path):
+    pool = pd.DataFrame(
+        [
+            {"code": "000001.SZ", "trade_date": "2024-01-02", "limit_type": "up", "board_count": 1,
+             "first_time": None, "last_time": None},
+            {"code": "000001.SZ", "trade_date": "2024-01-04", "limit_type": "up", "board_count": 2,
+             "first_time": None, "last_time": None},
+        ]
+    )
+    bars = pd.DataFrame(
+        [{"code": "000001.SZ", "trade_date": str(d.date()), "open": 10.0} for d in CAL[:5]]
+    )
+    path = _write_db(tmp_path / "mini.db", pool, bars)
+    data = load_pool(path)
+    assert len(data.pool) == 2
+    assert len(data.calendar) == 5
+    # 2024-01-03 is in the calendar but absent from the pool.
+    assert [str(d.date()) for d in data.missing_dates] == ["2024-01-03"]
+
+
+def test_break_rate_yearly_matches_hand_computation():
+    day = {d: str(d.date()) for d in CAL[:6]}
+    data = _pool(
+        [
+            ("000001.SZ", day[CAL[0]], "up", 1),
+            ("000002.SZ", day[CAL[0]], "up", 1),
+            ("000003.SZ", day[CAL[0]], "break", None),
+            ("000004.SZ", day[CAL[1]], "up", 1),
+            ("000005.SZ", day[CAL[1]], "break", None),
+            ("000006.SZ", day[CAL[1]], "break", None),
+            ("000007.SZ", day[CAL[1]], "down", None),
+        ]
+    )
+    yearly = break_rate(data, by="year").iloc[0]
+    assert int(yearly["up"]) == 3
+    assert int(yearly["break"]) == 3
+    assert yearly["break_rate"] == pytest.approx(0.5)
+    monthly = break_rate(data, by="month")
+    assert monthly["break_rate"].iloc[0] == pytest.approx(0.5)
+
+
+def test_break_rate_can_exclude_extreme_days():
+    day = {d: str(d.date()) for d in CAL[:6]}
+    data = _pool(
+        [
+            # A normal day: 1 up, 1 break -> 50%.
+            ("000001.SZ", day[CAL[0]], "up", 1),
+            ("000002.SZ", day[CAL[0]], "break", None),
+            # An extreme day with no breaks at all.
+            ("000003.SZ", day[CAL[1]], "up", 1),
+            ("000004.SZ", day[CAL[1]], "up", 1),
+            ("000005.SZ", day[CAL[1]], "up", 1),
+        ]
+    )
+    combined = break_rate(data, by="year").iloc[0]
+    # 4 up rows and 1 break row across the two days.
+    assert int(combined["up"]) == 4
+    assert combined["break_rate"] == pytest.approx(1 / 5)
+    without = break_rate(data, by="year", exclude=[day[CAL[1]]]).iloc[0]
+    assert int(without["up"]) == 1
+    assert without["break_rate"] == pytest.approx(0.5)
+
+
+def test_next_day_outcomes_separates_promotion_break_limit_down_and_absence():
+    day = {d: str(d.date()) for d in CAL[:6]}
+    data = _pool(
+        [
+            # Same board-1 cohort on CAL[0]; four different next-day outcomes.
+            ("000001.SZ", day[CAL[0]], "up", 1),
+            ("000001.SZ", day[CAL[1]], "up", 2),
+            ("000002.SZ", day[CAL[0]], "up", 1),
+            ("000002.SZ", day[CAL[1]], "break", None),
+            ("000003.SZ", day[CAL[0]], "up", 1),
+            ("000003.SZ", day[CAL[1]], "down", None),
+            ("000004.SZ", day[CAL[0]], "up", 1),
+            # 000004 has no CAL[1] row at all -> absent, not "flat".
+        ]
+    )
+    table = next_day_outcomes(data).set_index("board")
+    row = table.loc[1]
+    assert int(row["n"]) == 4
+    assert int(row["promoted"]) == 1
+    assert int(row["broke"]) == 1
+    assert int(row["limit_down"]) == 1
+    assert int(row["absent"]) == 1
+    assert row["promoted_share"] == pytest.approx(0.25)
+    # Shares must add to 1: no outcome is silently dropped.
+    assert sum(row[f"{c}_share"] for c in ("promoted", "broke", "limit_down", "absent")) == pytest.approx(1.0)
+
+
+def test_next_day_outcomes_drops_rows_whose_next_day_is_a_pool_hole():
+    day = {d: str(d.date()) for d in CAL[:6]}
+    data = _pool(
+        [
+            ("000001.SZ", day[CAL[0]], "up", 1),
+            # CAL[1] has no pool rows: the next day is unobservable.
+            ("000001.SZ", day[CAL[2]], "up", 2),
+        ]
+    )
+    table = next_day_outcomes(data).set_index("board")
+    # The CAL[0] row is dropped (its next day is a hole) so board 1 disappears;
+    # the CAL[2] row survives because its next day, CAL[3], was captured.
+    assert 1 not in table.index
+    assert int(table.loc[2, "n"]) == 1
+
+
+def test_h1_runner_refuses_board_biased_sample(tmp_path: Path):
+    """The gate must fire on a Shenzhen-only sample instead of spending the test window."""
+    from research.pool_h1 import run_h1
+
+    pool_rows = [
+        {
+            "code": f"600{ i:03d}.SH",
+            "trade_date": "2024-03-01",
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+        for i in range(200)
+    ]
+    pool_rows.append(
+        {
+            "code": "000001.SZ",
+            "trade_date": "2024-03-01",
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+    )
+    bars = pd.DataFrame(
+        [
+            {
+                "code": "000001.SZ",
+                "trade_date": str(d.date()),
+                "open": 10.0,
+                "pre_close": 9.9,
+                "is_st": 0,
+            }
+            for d in CAL[:12]
+        ]
+    )
+    path = _write_db(tmp_path / "biased.db", pd.DataFrame(pool_rows), bars)
+    with pytest.raises(SystemExit) as excinfo:
+        run_h1(path)
+    message = str(excinfo.value)
+    assert "refusing" in message
+    assert "600" in message
+
+
+def test_h1_test_can_be_labelled_exploratory():
+    """A window that was already looked at must not claim tested_pass."""
+    rng = np.random.default_rng(7)
+    exits = 9.5 + rng.normal(0, 0.02, 30)
+    sample = pd.DataFrame(
+        {
+            "entry_open": [10.0] * 30,
+            "exit_open": exits,
+            "gross_return": exits / 10.0 - 1,
+            "benchmark": [0.0] * 30,
+        }
+    )
+    raw = h1_test(sample, FeeModel(), H1Config())
+    assert raw["status"] == "tested_pass"
+    relabelled = h1_test(sample, FeeModel(), H1Config(), label="exploratory")
+    assert relabelled["status"] == "exploratory"
+    # The numbers stay; only the claim changes.
+    assert relabelled["mean_excess"] == pytest.approx(raw["mean_excess"])
+
+
+def test_confirmatory_mode_reports_insufficient_sample_before_any_forward_day(tmp_path: Path):
+    """No trading day after the freeze date yet -> insufficient_sample, not a verdict."""
+    from research.pool_h1 import run_h1
+
+    rows = [
+        {
+            "code": f"{prefix}{i:03d}.SZ",
+            "trade_date": str(d.date()),
+            "limit_type": "up",
+            "board_count": 3,
+            "first_time": None,
+            "last_time": None,
+        }
+        for prefix in ("000", "001", "002")
+        for i in range(40)
+        for d in CAL[:3]
+    ]
+    bars = pd.DataFrame(
+        [
+            {
+                "code": row["code"],
+                "trade_date": row["trade_date"],
+                "open": 10.0,
+                "pre_close": 9.9,
+                "is_st": 0,
+            }
+            for row in rows
+        ]
+    )
+    path = _write_db(tmp_path / "noforward.db", pd.DataFrame(rows), bars)
+    result = run_h1(path, confirmatory=True)
+    assert result["mode"] == "confirmatory"
+    assert result["status"] == "insufficient_sample"
+    assert result["window"] is None
+    assert "after" in result["reason"]

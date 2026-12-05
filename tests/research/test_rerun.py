@@ -8,7 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from research.rerun import comparison_rows, main, render_comparison
+from research.data import SnapshotInfo
+from research.rerun import (
+    comparison_rows,
+    export_named_snapshot,
+    main,
+    render_comparison,
+    snapshot_name,
+)
 
 
 def _add_industry(path: Path, codes: list[str]) -> None:
@@ -112,3 +119,64 @@ def test_main_runs_end_to_end_on_synthetic_db(tmp_path: Path):
     assert code == 0
     assert out.exists()
     assert out.with_suffix(".json").exists()
+
+
+def test_snapshot_name_carries_date_codes_and_short_sha():
+    info = _info(codes=5327, sha256="a1b2c3d4e5f6a7b8")
+    assert snapshot_name(info, "20261207") == "quant-20261207-5327-a1b2c3d4.db"
+
+
+def _info(codes: int, sha256: str) -> SnapshotInfo:
+    return SnapshotInfo(
+        path="/tmp/x.db",
+        rows=1,
+        codes=codes,
+        start="2020-09-30",
+        end="2026-12-04",
+        mtime="2026-12-05T00:00:00",
+        sha256=sha256,
+        size_bytes=1024,
+    )
+
+
+def test_export_named_snapshot_renames_after_hashing(tmp_path: Path):
+    from tests.research.conftest import make_panel, write_sqlite
+
+    import pandas as pd
+
+    src = write_sqlite(
+        tmp_path / "src.db",
+        make_panel(pd.bdate_range("2022-01-03", periods=10), ["000001.SZ", "000002.SZ"]),
+    )
+    dest = tmp_path / "archive"
+    path, info = export_named_snapshot(src, dest, "20261207")
+    assert path.parent == dest
+    assert path.name == f"quant-20261207-2-{info.sha256[:8]}.db"
+    assert path.is_file()
+    assert info.size_bytes == path.stat().st_size
+    assert not list(dest.glob("*.partial.db"))
+
+
+def test_export_named_snapshot_refuses_to_clobber_archive(tmp_path: Path, monkeypatch):
+    from tests.research.conftest import make_panel, write_sqlite
+
+    import pandas as pd
+
+    src = write_sqlite(
+        tmp_path / "src.db",
+        make_panel(pd.bdate_range("2022-01-03", periods=5), ["000001.SZ"]),
+    )
+    dest = tmp_path / "archive"
+    first, info = export_named_snapshot(src, dest, "20261207")
+    original = first.read_bytes()
+    with pytest.raises(FileExistsError):
+        export_named_snapshot(src, dest, "20261207")
+    assert first.read_bytes() == original
+    assert not list(dest.glob("*.partial.db"))
+
+
+def test_export_named_snapshot_cleans_temp_on_failure(tmp_path: Path):
+    dest = tmp_path / "archive"
+    with pytest.raises(FileNotFoundError):
+        export_named_snapshot(tmp_path / "missing.db", dest, "20261207")
+    assert not list(dest.glob("*.partial.db"))
