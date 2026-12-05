@@ -194,11 +194,20 @@ def credibility(
     robustness: dict,
     random_bench: dict | None = None,
     cost: dict | None = None,
+    *,
+    evaluated: bool = True,
 ) -> dict:
-    """0-9 分可信度：样本 0-3 + 显著性 0-3 + 稳健性 0-3。"""
+    """0-9 分可信度：样本 0-3 + 显著性 0-3 + 稳健性 0-3。
+
+    ``evaluated=False`` 表示该配置没有单独跑稳健性（报告只对代表配置跑了
+    参数扰动/随机基准/成本），稳健性记 0 分并明确标注，不能借用其他配置的分数。
+    """
     s_sample, n_sample = _score_sample(result)
     s_sig, n_sig = _score_significance(result, mt)
-    s_rob, n_rob = _score_robustness(robustness, random_bench, cost)
+    if evaluated:
+        s_rob, n_rob = _score_robustness(robustness, random_bench, cost)
+    else:
+        s_rob, n_rob = 0, "未单独评估（仅代表配置做了稳健性）"
     total = s_sample + s_sig + s_rob
     if total >= 7:
         rating = "高"

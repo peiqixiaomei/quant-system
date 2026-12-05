@@ -269,6 +269,11 @@ def _summarize_evidence(
         if sig is None:
             continue
         row["significance"] = methodology.result_significance(row)
+        evaluated = (
+            row["signal"] == sig["signal"]
+            and row["holding_days"] == sig["holding_days"]
+            and row["params"] == sig["params"]
+        )
         row["credibility"] = methodology.credibility(
             row,
             mt,
@@ -279,6 +284,7 @@ def _summarize_evidence(
             },
             sig["random_benchmark"],
             sig["cost"],
+            evaluated=evaluated,
         )
     # 报告级随机基准取第一个代表配置；逐信号表里有完整分布。
     random_bench = evidence[0]["random_benchmark"] if evidence else None
@@ -747,9 +753,16 @@ def _render_cost_table(a, c: dict) -> None:
     a("| --- | --- | --- | --- | --- |")
     for row in c["rows"]:
         m = row.get("result") or {}
+        note = row.get("error") or ""
+        if (
+            row["slippage_bps"] == 5.0
+            and row["commission_multiplier"] == 1.0
+            and c.get("base") is not None
+        ):
+            note = note + " 基准档" if note else "基准档"
         a(
             f"| {row['slippage_bps']:g} | {row['commission_multiplier']:g}× | "
-            f"{_pct(row['metric'])} | {m.get('n_trades', '—')} | {row.get('error') or ''} |"
+            f"{_pct(row['metric'])} | {m.get('n_trades', '—')} | {note} |"
         )
     a("")
     base = c.get("base")

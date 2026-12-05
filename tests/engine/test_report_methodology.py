@@ -33,6 +33,11 @@ def test_every_main_result_has_significance_and_credibility(payload):
         assert 0 <= r["credibility"]["score"] <= 9
         assert r["credibility"]["rating"] in {"低", "中", "高"}
         assert r["significance"]["p_value"] == pytest.approx(r["significance"]["p_value"])
+    assert any(
+        r["credibility"]["components"]["robustness"]["score"] == 0
+        and "未单独评估" in r["credibility"]["components"]["robustness"]["note"]
+        for r in payload["results"]
+    )
 
 
 def test_evidence_per_signal_has_all_required_blocks(payload):
