@@ -2,11 +2,12 @@
 
 PR: https://github.com/peiqixiaomei/quant-system/pull/17
 Branch: `feat/backend-api-gaps`
-Commits（rebase 到 master `b1173c7` 后）：`ba276cf`（实现/契约/迁移/测试）、
+Head：`36e84c7`（rebase 到 master `b1173c7` 后）。关键 commits：`ba276cf`（实现/契约/迁移/测试）、
 `f7e698f`（DDL/数据字典同步）、`ad3a389`（/pnl 按估值日重放 + FIFO 口径返工）、
-`125cb0a`（契约并入 v0.8.0）、`ba8b106`（data-dictionary 日期拆分记 v0.8）、
-`d5272d1`（报告与后续口径，见 PR head）。
-CI: 见 PR checks；本地 `pytest` 802 passed（master `b1173c7` 基线 772）；ruff 通过。
+`125cb0a`（契约并入 v0.8.0）、`50f3213`（DDL/字典改记 v0.8）、
+`36e84c7`（版本链对齐 + 16 个路由操作全覆盖的契约测试）。
+CI: `test (3.11)` pass、`test (3.12)` pass，PR MERGEABLE；本地 `pytest` 802 passed
+（master `b1173c7` 基线 772）；`ruff check .` 通过。
 
 ## 1. GET /paper/accounts/{id}/pnl
 改动：`backend/app/main.py`、`backend/app/business.py`、`backend/app/db.py`、`paper/ledger.py`（仅日期相关）、`tests/backend/test_paper_api.py`。
@@ -121,13 +122,16 @@ FIFO：卖出 100 股来自 10 元批次，成本 1005.01
 - 无数据仍 404；页码超过末尾返回 200 + 空 rows（total 仍为真实总数）。
 - 单测覆盖默认全量、limit+offset、仅 offset、越界、未知 code、total。
 
-## 4. openapi v0.5 逐路由对齐
+## 4. openapi v0.8 逐路由对齐
 改动：`contracts/openapi.yaml`、`contracts/CHANGELOG.md`、`contracts/db-schema.sql`、`contracts/data-dictionary.md`。
 
 下表由 `tests/backend/test_contract_live.py` 的真实输出支撑：该测试用 `TestClient` 实跑每个路由，
 把响应 JSON 的键与 `components.schemas` 的 `required`/`properties` 逐项比对（允许可选字段缺席，
 响应缺 required 或出现未声明字段即失败，并打印路由名与差异）。临时删掉 `PaperPnl.total_return`
 声明后该测试报 `GET /paper/accounts/{id}/pnl: 缺 required 字段 total_return`，证明能抓契约漂移。
+覆盖范围是契约里的**全部** 15 条 paths / 16 个 method+path 操作（含 master 的 `/reports`、
+`/reports/{date}`、`/risk/config` GET/PUT、`/risk/status`），并断言「测试覆盖集合 == 契约操作集合」；
+对 `RiskStatus` 删字段同样能报 `GET /risk/status: 缺 required 字段 enabled`。
 
 | 路由 | 契约定义 | 实现返回 | 结论 |
 | --- | --- | --- | --- |
@@ -141,7 +145,12 @@ FIFO：卖出 100 股来自 10 元批次，成本 1005.01
 | POST /backtest/runs | `BacktestRunRequest`；`BacktestRun` 6 字段 | `business.create_backtest_run()` 同字段 | 已对齐 |
 | GET /backtest/runs/{runId} | `BacktestRun` | `business.get_backtest_run()` 同字段 | 已对齐 |
 | GET /paper/accounts/{id}/orders | `PaperAccountDetail`（account/orders/trades/positions）；`PaperOrder` 用 order_date/fill_date | `business.account_orders()` 同字段 | 已对齐 |
-| GET /paper/accounts/{id}/pnl | `PaperPnl`（12 字段）+ `PaperPnlPosition`（6 字段） | `business.account_pnl()` 同字段 | 新增并对齐 |
+| GET /paper/accounts/{id}/pnl | `PaperPnl`（12 字段）+ `PaperPnlPosition`（7 字段，含 `cost_basis`） | `business.account_pnl()` 同字段 | 新增并对齐 |
+| GET /reports | `ReportList`（count/source/store/disclaimer/reports） | `reports_api.list_reports()` | master v0.6，未改动 |
+| GET /reports/{date} | `ReportBundle`（trade_date/count/source/store/disclaimer/reports） | `reports_api.get_report()` | master v0.6，未改动 |
+| GET /risk/config | `RiskConfigResponse`（8 字段） | `risk_api.get_risk_config()` | master v0.7，未改动 |
+| PUT /risk/config | `RiskConfigPatch` -> `RiskConfigResponse` | `risk_api.put_risk_config()` | master v0.7，未改动 |
+| GET /risk/status | `RiskStatus`（enabled/mode/source/source_exists/config/rules[/account]） | `risk_api` 路由 | master v0.7，未改动 |
 
 版本：v0.5 为分支内草稿；rebase 到 master 时 0.7.0 已被 #24 组合风控发布，按
 「已发布版本号不追加路由」接续为 **`info.version: 0.8.0`**。CHANGELOG 保留 master
