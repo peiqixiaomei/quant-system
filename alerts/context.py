@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from alerts.base import AlertError, AsOfViolation
+from engine.limits import board_of as _engine_board_of
+
+# 深市主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%
+# （沪深交易所 2026 年修订《交易规则》；沪市主板 ST 仍为 5%）。
+ST_REFORM_DATE = "2026-07-06"
 
 
 class DataUnavailable(AlertError):
@@ -82,20 +87,55 @@ def _bar(row: Sequence[object]) -> Bar:
     )
 
 
-def limit_rate(code: str, is_st: bool | None) -> float:
-    """涨跌停幅度：ST 5%；创业板/科创板 20%；北交所 30%；其余 10%。
+def _exchange_of(code: str) -> str:
+    """返回 ``sh`` / ``sz``：后缀优先，缺失时按主板代码前缀兜底。
+
+    TODO(engine): ``engine.limits.limit_band_pct`` 已支持 ``trade_date`` 的分支
+    （fix/limit-band-date）合入 master 后，删除本函数与 ``ST_REFORM_DATE``，
+    直接调用 ``engine.limits.limit_band_pct(code, is_st, trade_date)``。
+    """
+    suffix = code.rsplit(".", 1)[-1].upper() if "." in code else ""
+    if suffix == "SH":
+        return "sh"
+    if suffix == "SZ":
+        return "sz"
+    digits = code.split(".")[0]
+    if digits.startswith(("600", "601", "603", "605")):
+        return "sh"
+    if digits.startswith(("000", "001", "002", "003")):
+        return "sz"
+    return "sh"
+
+
+def limit_rate(code: str, is_st: bool | None, trade_date: str | None = None) -> float:
+    """涨跌停幅度：主板 ST 5%（深市主板 ST 自 2026-07-06 起 10%），
+    创业板/科创板 20%，北交所 30%，非 ST 主板 10%。
+
+    断点：深市主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%
+    （沪深交易所 2026 年修订《交易规则》）；沪市主板 ST 始终 5%。
+    ``trade_date`` 为 ``YYYY-MM-DD``，不传时按最新规则（深市主板 ST 10%）。
 
     ``is_st`` 未知（历史覆盖不全）时按非 ST 处理；只会漏判历史 ST 股，
     不会把非 ST 误判成触板。
     """
-    if is_st:
-        return 0.05
-    bare = code.split(".")[0]
-    if bare.startswith(("300", "301", "688", "689")):
+    board = _engine_board_of(code)
+    if board in ("star", "chinext"):
         return 0.20
-    if code.upper().endswith(".BJ"):
+    if board == "bj":
         return 0.30
-    return 0.10
+    if not is_st:
+        return 0.10
+    if _exchange_of(code) == "sh":
+        return 0.05
+    if trade_date is None:
+        return 0.10
+    return 0.05 if str(trade_date)[:10] < ST_REFORM_DATE else 0.10
+
+
+def _limit_price(pre_close: float, rate: float, sign: int) -> float:
+    """``pre_close × (1 ± rate)`` 全 Decimal 计算，避免 float 乘算误差。"""
+    value = Decimal(str(pre_close)) * (Decimal(1) + sign * Decimal(str(rate)))
+    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def round2(value: float) -> float:
@@ -106,13 +146,13 @@ def round2(value: float) -> float:
 def limit_up_price(bar: Bar) -> float | None:
     if bar.pre_close is None or bar.pre_close <= 0:
         return None
-    return round2(bar.pre_close * (1.0 + limit_rate(bar.code, bar.is_st)))
+    return _limit_price(bar.pre_close, limit_rate(bar.code, bar.is_st, bar.trade_date), 1)
 
 
 def limit_down_price(bar: Bar) -> float | None:
     if bar.pre_close is None or bar.pre_close <= 0:
         return None
-    return round2(bar.pre_close * (1.0 - limit_rate(bar.code, bar.is_st)))
+    return _limit_price(bar.pre_close, limit_rate(bar.code, bar.is_st, bar.trade_date), -1)
 
 
 _TOL = 0.005  # 半分钱容差，吸收浮点误差
