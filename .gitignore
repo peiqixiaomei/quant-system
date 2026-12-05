@@ -31,3 +31,10 @@ htmlcov/
 # 本地运行状态，不是仓库内容：H1 确认性窗口的首次执行记录。
 # 提交它会把「某一台机器上窗口已消耗」变成「所有人的窗口都已消耗」。
 research/docs/.h1_confirmatory_run
+
+# Deployment runtime state (PID/state/logs/temp DBs), created by deploy/start.ps1.
+.run/
+.run-*/
+deploy/.run/
+*.pid
+*.log.*
