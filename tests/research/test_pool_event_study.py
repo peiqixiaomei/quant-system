@@ -10,16 +10,15 @@ import pandas as pd
 import pytest
 
 from engine.matcher import FeeModel
+from engine.limits import ST_REFORM_DATE, limit_band_pct
 from research.pool_study import (
     H1Config,
     PoolData,
-    SZ_ST_BAND_WIDENING,
     break_rate,
     build_h1_sample,
     cusum_breakpoint,
     h1_test,
     ladder_base_rates,
-    limit_band_pct,
     load_pool,
     net_returns,
     next_day_outcomes,
@@ -27,6 +26,9 @@ from research.pool_study import (
 )
 
 CAL = pd.bdate_range("2024-01-01", periods=40)
+
+#: Same date the engine uses; the study no longer defines its own copy.
+SZ_ST_BAND_WIDENING = pd.Timestamp(ST_REFORM_DATE)
 
 
 def _pool(rows: list[tuple[str, str, str, int | None]]) -> PoolData:
@@ -209,28 +211,28 @@ def test_h1_rejects_entries_that_open_at_the_limit_up_price():
 
 def test_shenzhen_st_band_widens_on_the_break_date():
     """Shenzhen ST: 5% before 2026-07-06, 10% from it onward."""
-    before = SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)
-    assert limit_band_pct("000001.SZ", before, True) == 5.0
-    assert limit_band_pct("000001.SZ", SZ_ST_BAND_WIDENING, True) == 10.0
-    assert limit_band_pct("002001.SZ", before, True) == 5.0
-    assert limit_band_pct("002001.SZ", SZ_ST_BAND_WIDENING, True) == 10.0
+    before = (SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)).date()
+    assert limit_band_pct("000001.SZ", True, before) == 5.0
+    assert limit_band_pct("000001.SZ", True, SZ_ST_BAND_WIDENING.date()) == 10.0
+    assert limit_band_pct("002001.SZ", True, before) == 5.0
+    assert limit_band_pct("002001.SZ", True, SZ_ST_BAND_WIDENING.date()) == 10.0
 
 
 def test_shanghai_st_band_stays_at_five_percent():
     """Shanghai did not widen, so the same dates must not move its band."""
-    before = SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)
-    assert limit_band_pct("600001.SH", before, True) == 5.0
-    assert limit_band_pct("600001.SH", SZ_ST_BAND_WIDENING, True) == 5.0
-    assert limit_band_pct("601001.SH", SZ_ST_BAND_WIDENING, True) == 5.0
+    before = (SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)).date()
+    assert limit_band_pct("600001.SH", True, before) == 5.0
+    assert limit_band_pct("600001.SH", True, SZ_ST_BAND_WIDENING.date()) == 5.0
+    assert limit_band_pct("601001.SH", True, SZ_ST_BAND_WIDENING.date()) == 5.0
 
 
 def test_bands_for_growth_and_non_st_are_unchanged():
-    day = SZ_ST_BAND_WIDENING
-    assert limit_band_pct("300001.SZ", day, True) == 20.0
-    assert limit_band_pct("688001.SH", day, True) == 20.0
-    assert limit_band_pct("920001.BJ", day, True) == 30.0
-    assert limit_band_pct("000001.SZ", day, False) == 10.0
-    assert limit_band_pct("600001.SH", day, False) == 10.0
+    day = SZ_ST_BAND_WIDENING.date()
+    assert limit_band_pct("300001.SZ", True, day) == 20.0
+    assert limit_band_pct("688001.SH", True, day) == 20.0
+    assert limit_band_pct("920001.BJ", True, day) == 30.0
+    assert limit_band_pct("000001.SZ", False, day) == 10.0
+    assert limit_band_pct("600001.SH", False, day) == 10.0
 
 
 def test_limit_up_price_rounds_half_up_not_to_even():
@@ -249,23 +251,73 @@ def test_limit_up_price_rounds_half_up_not_to_even():
     assert _limit_up_price(0.90, "000001.SZ", SZ_ST_BAND_WIDENING, True) == 0.99
 
 
-def test_st_band_change_does_not_drop_entries_it_should_keep():
-    """A Shenzhen ST opening at +5% after the widening is fillable, not a limit-up."""
-    opens, long_df = _entry_frame()
-    long_df = long_df.copy()
-    long_df.loc[("000001.SZ", CAL[1]), "open"] = 10.5
-    long_df.loc[("000001.SZ", CAL[1]), "pre_close"] = 10.0
-    long_df.loc[("000001.SZ", CAL[1]), "is_st"] = 1
-    data = _one_candidate()
-    # The fixture's calendar is 2024, i.e. before the widening, so +5% is still
-    # a limit-up there and the entry must be rejected.
+def _st_entry_case(calendar: pd.DatetimeIndex, open_multiple: float):
+    """A Shenzhen ST candidate whose T+1 opens at ``pre_close * open_multiple``."""
+    codes = ["000001.SZ", "000002.SZ"]
+    opens = pd.DataFrame(index=calendar, columns=codes, dtype=float)
+    opens.loc[:, :] = 10.0
+    opens.loc[calendar[6], "000001.SZ"] = 11.0
+    long = []
+    for code in codes:
+        for d in calendar:
+            px = float(opens.loc[d, code])
+            long.append(
+                {
+                    "code": code,
+                    "trade_date": d,
+                    "open": px,
+                    "pre_close": px,
+                    "is_st": 0,
+                }
+            )
+    long_df = pd.DataFrame(long).set_index(["code", "trade_date"]).sort_index()
+    entry = ("000001.SZ", calendar[1])
+    long_df.loc[entry, "open"] = 10.0 * open_multiple
+    long_df.loc[entry, "pre_close"] = 10.0
+    long_df.loc[entry, "is_st"] = 1
+    pool = pd.DataFrame(
+        [
+            {"code": "000001.SZ", "trade_date": calendar[0], "limit_type": "up",
+             "board_count": 3, "first_time": None, "last_time": None},
+            {"code": "000002.SZ", "trade_date": calendar[0], "limit_type": "up",
+             "board_count": 1, "first_time": None, "last_time": None},
+        ]
+    )
+    return opens, long_df, PoolData(pool=pool, calendar=calendar)
+
+
+def test_shenzhen_st_five_percent_is_still_a_limit_up_before_the_widening():
+    """Before 2026-07-06 the Shenzhen ST band is 5%, so +5% opens are refused."""
+    calendar = pd.bdate_range("2024-01-01", periods=40)
+    opens, long_df, data = _st_entry_case(calendar, 1.05)
     sample, counts = build_h1_sample(
-        data,
-        opens,
-        long_df,
-        H1Config(),
-        start=str(CAL[0].date()),
-        end=str(CAL[-1].date()),
+        data, opens, long_df, H1Config(),
+        start=str(calendar[0].date()), end=str(calendar[-1].date()),
+    )
+    assert counts["dropped_limit_up_open"] == 1
+    assert sample.empty
+
+
+def test_shenzhen_st_five_percent_is_fillable_after_the_widening():
+    """From 2026-07-06 the band is 10%, so a +5% open is no longer a limit-up."""
+    calendar = pd.bdate_range(SZ_ST_BAND_WIDENING, periods=40)
+    opens, long_df, data = _st_entry_case(calendar, 1.05)
+    sample, counts = build_h1_sample(
+        data, opens, long_df, H1Config(),
+        start=str(calendar[0].date()), end=str(calendar[-1].date()),
+    )
+    assert counts["dropped_limit_up_open"] == 0
+    assert counts["entered"] == 1
+    assert sample.iloc[0]["entry_open"] == pytest.approx(10.5)
+
+
+def test_shenzhen_st_ten_percent_is_a_limit_up_after_the_widening():
+    """The widened band is exactly 10%, so +10% must still be refused."""
+    calendar = pd.bdate_range(SZ_ST_BAND_WIDENING, periods=40)
+    opens, long_df, data = _st_entry_case(calendar, 1.10)
+    sample, counts = build_h1_sample(
+        data, opens, long_df, H1Config(),
+        start=str(calendar[0].date()), end=str(calendar[-1].date()),
     )
     assert counts["dropped_limit_up_open"] == 1
     assert sample.empty
