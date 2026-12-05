@@ -29,6 +29,8 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
 - deploy：`close-pipeline.ps1` 保持原样；`install-schedule.ps1` 新增
   `QuantSystem-DailyBatch`，排在 close-pipeline 之后，重复由 `batch_run` 幂等兜住。
 - 版本号说明：0.8.0 已由 #17 发布，按「不重排历史、只往前递增」接续为 **0.9.0**。
+- 补记（2026-12-06）：`GET /health` 是 liveness，**免鉴权**，加 `security: []`
+  覆盖全局 `bearerAuth`；其余路由仍走 bearer。此补记不升版本号，0.9.0 不变。
 
 ## v0.8（2026-12-06，并入 B5 后端接口补齐）
 

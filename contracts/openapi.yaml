@@ -48,6 +48,10 @@ paths:
   /health:
     get:
       summary: 健康检查
+      description: |
+        liveness 探针，**始终免鉴权**（`security: []` 覆盖全局 bearerAuth）：
+        deploy 健康检查与前端都不带 token，返回 401 会让 watchdog 反复重启。
+      security: []
       responses:
         '200':
           description: ok

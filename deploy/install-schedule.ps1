@@ -134,7 +134,7 @@ if (-not $BackupOnly -and -not $NoSchedule) {
     $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $timeValue
     $names += $closeTask
 }
-if (-not $NoSchedule) {
+if (-not $BackupOnly -and -not $NoSchedule) {
     $actions += New-TaskAction -Script $batchScript -Arguments $batchArgs
     $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $batchTimeValue
     $names += $batchTask

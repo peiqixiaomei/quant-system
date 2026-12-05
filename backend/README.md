@@ -220,6 +220,10 @@ $env:QUANT_AUTH_VIEWER_TOKEN="<viewer-token>"
 请求头 `Authorization: Bearer <token>`。未带/无效 token 返回 401，viewer 写操作返回
 403；token 只在请求头比较，不写日志、不回显，401 响应不含任何有效 token 片段。
 
+`GET /health` 是 liveness 探针，**始终免鉴权**（deploy 健康检查与前端都不带 token，
+否则 watchdog 会反复重启）。其余路由（含 `GET /signals`）开启认证后必须带 token：
+本版只提供后端校验，前端与 deploy 的健康检查还需自行注入 token。
+
 ## 自检
 
 ```powershell
