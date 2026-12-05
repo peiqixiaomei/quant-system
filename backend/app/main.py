@@ -9,6 +9,7 @@ from datetime import date as Date
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
+from . import alerts_api
 from . import business
 from . import db
 from .buckets import BUCKETS, histogram
@@ -110,6 +111,28 @@ def signals_run(id: str, body: SignalRunRequest):
     except signals_api.SignalError as exc:
         raise HTTPException(422, f"signal error: {exc}")
     return data
+
+
+# ---------------------------------------------------------------- /alerts
+@app.get("/alerts")
+def alerts_list(
+    date: str | None = Query(None, description="交易日 YYYY-MM-DD（收盘后批量评估日）"),
+    start: str | None = Query(None, description="起始日 YYYY-MM-DD"),
+    end: str | None = Query(None, description="结束日 YYYY-MM-DD"),
+    rule_id: str | None = Query(None, description="规则 id 过滤"),
+    symbol: str | None = Query(None, description="股票代码过滤"),
+    limit: int | None = Query(None, ge=1, le=5000, description="最多返回条数"),
+):
+    # 契约 v0.3：收盘后批量预警结果，可按日期过滤；响应 schema 待升契约。
+    for name, value in (("date", date), ("start", start), ("end", end)):
+        if value is not None:
+            try:
+                Date.fromisoformat(value)
+            except ValueError:
+                raise HTTPException(422, f"{name} 必须是 YYYY-MM-DD")
+    return alerts_api.list_alerts(
+        date=date, start=start, end=end, rule_id=rule_id, symbol=symbol, limit=limit
+    )
 
 
 # ---------------------------------------------------------------- /backtest
