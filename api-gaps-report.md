@@ -2,8 +2,10 @@
 
 PR: https://github.com/peiqixiaomei/quant-system/pull/17
 Branch: `feat/backend-api-gaps`
-Commits: `0f1ae78`（实现/契约/迁移/测试）、`0f3094e`（DDL/数据字典同步；远端等价 commit `3da189a`）
-CI: `test (3.11)` pass，`test (3.12)` pass；PR mergeable。
+Commits（rebase 到 master `29cdd83` 后）：`74c4e7a`（实现/契约/迁移/测试）、
+`1bdd7fb`（DDL/数据字典同步）、`736ae6e`（/pnl 按估值日重放 + FIFO 口径返工）、
+`<rebase-resolution SHA>`（契约并入 v0.7.0，见 PR head）。
+CI: `test (3.11)` / `test (3.12)` 见 PR checks；本地 `pytest` 757 passed。
 
 ## 1. GET /paper/accounts/{id}/pnl
 改动：`backend/app/main.py`、`backend/app/business.py`、`backend/app/db.py`、`paper/ledger.py`（仅日期相关）、`tests/backend/test_paper_api.py`。

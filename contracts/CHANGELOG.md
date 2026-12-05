@@ -104,6 +104,10 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
   `fill_date DATE`，与迁移结果一致。
 - `contracts/data-dictionary.md` G13 记为 v0.5 已修复日期部分。
 
+### 版本号
+- v0.5 为分支内草稿（曾把 `info.version` 从 0.4.0 提到 0.5.0），实际随
+  v0.8.0 发布；不单独占用已发布的 0.5.0。
+
 ## v0.4（2026-12-05）
 
 - `openapi.yaml` 从占位补成可校验 schema（`Health` / `DailyRow` / `Breadth` / `Signal` /

@@ -8,13 +8,6 @@ info:
     v0.4 把 v0.3 的占位响应补成可校验的 schema：响应结构与 `backend/app/` 的实际
     返回逐字段对齐（来源见各 schema 的 description）。凡后端未返回的字段，本契约不声明。
 
-    v0.5 新增 `/paper/accounts/{id}/pnl`、`/market/latest-trade-date`，`/market/daily`
-    支持 limit/offset 分页并返回 total；逐路由补齐 v0.4 漏声明的实现字段。
-    `/pnl` 按估值日重放（只计 `fill_date <= date` 的成交），已实现与浮动统一
-    FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`。
-    响应结构与 `backend/app/` 的实际返回逐字段对齐（来源见各 schema 的 description）。
-    凡后端未返回的字段，本契约不声明。
-
     v0.6 只追加 `/reports` 与 `/reports/{date}` 两段 paths 与对应 schema，
     v0.4 已有的 paths 与 schema 未改动（避免与平台后端分支 rebase 冲突）。
     报告内容由 `alerts/report_runner.py` 收盘后生成落库，接口只读取、不重算。
@@ -25,6 +18,15 @@ info:
     v0.8 把 v0.5 的 paths/schema 并入 v0.7 现状：0.7.0 已由 #24 组合风控发布，v0.5 的
     paths 在 rebase 时并入，版本号接续最新为 0.8.0；v0.6 的 `/reports`、v0.7 的 `/risk`
     与各自 schema 保持不变。
+
+    v0.7 新增 `/paper/accounts/{id}/pnl`、`/market/latest-trade-date`，`/market/daily`
+    支持 limit/offset 分页并返回 total，`paper_order` 拆 `order_date`/`fill_date`；
+    逐路由补齐 v0.4 漏声明的实现字段。`/pnl` 按估值日重放（只计
+    `fill_date <= date` 的成交），已实现与浮动统一 FIFO 成本口径，
+    `realized_pnl + unrealized_pnl == total_assets - initial_cash`。
+    本版把 v0.5 的 paths/schema 并入 v0.6 现状，v0.6 的 `/reports` 与 schema 保持不变；
+    响应结构与 `backend/app/` 的实际返回逐字段对齐（来源见各 schema 的 description）。
+    凡后端未返回的字段，本契约不声明。版本号接续最新为 0.8.0。
 servers:
   - url: http://127.0.0.1:8000
 
