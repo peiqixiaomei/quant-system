@@ -32,7 +32,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["data*", "signals*", "engine*", "backend*", "alerts*"]
+include = ["data*", "signals*", "engine*", "backend*", "alerts*", "risk*"]
 exclude = ["tests*", "web*"]
 
 [tool.pytest.ini_options]
