@@ -189,6 +189,34 @@ class BaostockCollector(BaseCollector):
             out.append((normalized, name, "ST" in str(name).upper()))
         return out
 
+    # ------------------------------------------------------------- 全区间（回填用）
+    def history_range(self, code: str, start: str, end: str, *, adjustflag: str = "2") -> list[list[str]]:
+        """单股一次拉全区间日线（前复权默认）。回填按股循环调用，比逐日快。
+
+        返回 Baostock 原始行（字段顺序同 `_DAILY_FIELDS`）。停牌行也返回，
+        由调用方按 tradestatus 决定是否落库（保持与单日采集口径一致）。
+        """
+        return self._rows(
+            lambda: self.bs.query_history_k_data_plus(
+                _bs_code(code), _DAILY_FIELDS,
+                start_date=start, end_date=end, frequency="d", adjustflag=adjustflag,
+            ),
+            label=f"history:{code}:{start}:{end}",
+        )
+
+    def adjust_events(self, code: str, start: str, end: str) -> list[list[str]]:
+        """单股复权因子事件表。列：code, dividOperateDate, foreAdjustFactor, backAdjustFactor, adjustFactor。
+
+        foreAdjustFactor 精确等于同日 qfq/raw（实测 6 位小数吻合），据此可推导任意交易日的
+        adj_factor，无需再拉一遍不复权序列。
+        """
+        return self._rows(
+            lambda: self.bs.query_adjust_factor(
+                code=_bs_code(code), start_date=start, end_date=end,
+            ),
+            label=f"adjust:{code}:{start}:{end}",
+        )
+
     # ------------------------------------------------------------- 日线
     def _stock_daily(self, date: str) -> pd.DataFrame:
         d = _normalize_date(date)

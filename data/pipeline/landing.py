@@ -119,7 +119,13 @@ class Landing:
             raise ValueError(f"{dataset} 缺少契约列: {missing}")
 
         payload = df[columns].copy()
-        payload["as_of"] = stamp
+        # 历史回填每行的数据可得时点不同（= 该行 trade_date 15:30），
+        # 若 df 自带 as_of 列则逐行采用；否则统一写 stamp（增量口径）。
+        if "as_of" in df.columns:
+            payload["as_of"] = df["as_of"].astype(object)
+            payload["as_of"] = payload["as_of"].where(payload["as_of"].notna(), stamp)
+        else:
+            payload["as_of"] = stamp
         payload = _nullify(payload)
 
         records = [tuple(r) for r in payload.itertuples(index=False, name=None)]
