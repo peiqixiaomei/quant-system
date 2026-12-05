@@ -39,6 +39,34 @@ def _boards(counts: dict[str, int]) -> str:
     )
 
 
+def _coverage_banner(results: dict[str, Any]) -> list[str]:
+    """Top-of-report warning: what the snapshot does and does not cover."""
+    sample = results["sample"]
+    boards = sample["boards"]
+    pool_boards = sample["pool_boards"]
+    total = sum(boards.values())
+    pool = sample["pool_codes"]
+    main = boards.get("SZ main", 0) + boards.get("SH main", 0)
+    growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
+    pool_main = pool_boards.get("SZ main", 0) + pool_boards.get("SH main", 0)
+    return [
+        "> **样本覆盖声明（先读这条）**",
+        ">",
+        f"> 本报告基于 {total} 只股票的**部分回填**快照，合格池 {pool} 只"
+        f"（主板 {pool_main} 只、创业板/科创板 "
+        f"{pool - pool_main} 只）。"
+        f"全市场约 5,300 只，回填按代码字典序推进，"
+        f"当前主板 {main} 只、创业板/科创板仅 {growth} 只，"
+        "因此**科技/成长板块基本缺席**。",
+        ">",
+        "> 股票池取自**当前在市名单**，已退市股票不在池内，存在幸存者偏差；"
+        f"`is_st` 有 {sample['all_null_st_codes']} 只全为 NULL 被剔除。"
+        "**以下任何 IC、多空收益都不能当作已验证的因子结论**，"
+        "回填完成后必须用同一代码重跑。",
+        "",
+    ]
+
+
 def _ic_row(label: str, window: dict[str, Any]) -> str:
     ic = window["ic"]
     return (
@@ -385,6 +413,7 @@ def render_report(results: dict[str, Any]) -> str:
         f"生成时间：{results['generated_at']}。所有数字由 `python -m research.run` "
         "从快照实际计算，无手填值。",
         "",
+        *_coverage_banner(results),
         "## 1. 摘要",
         "",
         "本轮在快照 771 只（合格池 579 只，全部深市主板）、2020-09 至 2026-12 上"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from research.report import _coverage_banner
 from research.run import _conclusion, _raw_distinct
 
 
@@ -65,3 +66,27 @@ def test_raw_distinct_serializes_only_small_value_sets():
 
     continuous = _raw_distinct(pd.DataFrame({"a": np.linspace(0.0, 1.0, 500)}))
     assert continuous == {"raw_distinct_count": 500}
+
+
+def _sample(total_main: int, total_growth: int, pool: int, null_st: int) -> dict:
+    return {
+        "boards": {"SZ main": total_main, "ChiNext": total_growth},
+        "pool_codes": pool,
+        "pool_boards": {"SZ main": pool},
+        "all_null_st_codes": null_st,
+    }
+
+
+def test_coverage_banner_states_actual_counts_and_survivorship():
+    banner = "\n".join(_coverage_banner({"sample": _sample(764, 3, 579, 187)}))
+    assert "767 只" in banner
+    assert "合格池 579 只" in banner
+    assert "创业板/科创板仅 3 只" in banner
+    assert "幸存者偏差" in banner
+    assert "187 只全为 NULL" in banner
+    assert "不能当作已验证" in banner
+
+
+def test_coverage_banner_flags_growth_board_absence():
+    banner = "\n".join(_coverage_banner({"sample": _sample(768, 0, 579, 187)}))
+    assert "科技/成长板块基本缺席" in banner
