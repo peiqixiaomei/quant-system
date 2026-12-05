@@ -1,0 +1,61 @@
+openapi: 3.0.3
+info:
+  title: Quant System API
+  version: 0.1.0
+  description: 量化系统对外 API 骨架（B5 维护）。研究信号一律标注不可执行。
+servers:
+  - url: http://127.0.0.1:8000
+paths:
+  /health:
+    get:
+      summary: 健康检查
+      responses: { '200': { description: ok } }
+  /market/daily:
+    get:
+      summary: 个股/指数日线
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: start, in: query, schema: { type: string, format: date } }
+        - { name: end, in: query, schema: { type: string, format: date } }
+      responses: { '200': { description: 日线列表 } }
+  /market/breadth:
+    get:
+      summary: 涨跌分布（11 档，合计=样本数）
+      parameters: [{ name: date, in: query, schema: { type: string, format: date } }]
+      responses: { '200': { description: 分布 } }
+  /signals:
+    get:
+      summary: 信号列表（含 disclaimer/status）
+      responses: { '200': { description: 信号列表 } }
+  /signals/{id}/run:
+    post:
+      summary: 运行信号（指定日期/股票池）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 信号结果 } }
+  /backtest/runs:
+    post:
+      summary: 建回测（参数+数据版本快照，防未来函数）
+      responses: { '200': { description: 回测运行 } }
+  /backtest/runs/{runId}:
+    get:
+      summary: 回测结果与绩效（年化/夏普/回撤/胜率）
+      parameters: [{ name: runId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 绩效 } }
+  /paper/accounts/{id}/orders:
+    get:
+      summary: 模拟盘委托/成交/持仓
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 账户明细 } }
+  /alerts:
+    get:
+      summary: 收盘后批量预警结果
+      responses: { '200': { description: 预警列表 } }
+components:
+  schemas:
+    Signal:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [draft, backtested, retired] }
+        disclaimer: { type: string }
