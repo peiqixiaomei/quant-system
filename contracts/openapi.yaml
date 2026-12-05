@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     量化系统对外 API 契约（B5 维护）。研究信号一律标注不可执行。
 
@@ -13,6 +13,9 @@ info:
     v0.6 只追加 `/reports` 与 `/reports/{date}` 两段 paths 与对应 schema，
     v0.4 已有的 paths 与 schema 未改动（避免与平台后端分支 rebase 冲突）。
     报告内容由 `alerts/report_runner.py` 收盘后生成落库，接口只读取、不重算。
+    v0.7 只追加 `/risk/config`（GET/PUT）、`/risk/status` 三段 paths 与 `Risk*` schema：
+    风控默认关闭（`enabled=false`，影子模式），开关来源是 JSON 配置文件
+    （`QUANT_RISK_CONFIG` 或默认 `data/risk_config.json`），`PUT /risk/config` 写同一文件。
 servers:
   - url: http://127.0.0.1:8000
 
@@ -175,6 +178,43 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ReportBundle' }
         '422': { description: 日期格式非法 }
+  /risk/config:
+    get:
+      summary: 读取风控配置（开关 + 四阈值 + 来源）
+      responses:
+        '200':
+          description: 当前风控配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RiskConfigResponse' }
+    put:
+      summary: 部分更新风控配置（写 JSON 配置文件，立即生效）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RiskConfigPatch' }
+      responses:
+        '200':
+          description: 更新后的风控配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RiskConfigResponse' }
+        '422': { description: 取值越界或包含未知字段 }
+
+  /risk/status:
+    get:
+      summary: 风控模式 + 规则声明（可附账户级近似权益）
+      parameters:
+        - { name: account_id, in: query, required: false, schema: { type: string },
+            description: 业务库账户 id；传则附带 account 块 }
+      responses:
+        '200':
+          description: 风控状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RiskStatus' }
+        '404': { description: 未知账户 }
 
 components:
   schemas:
@@ -512,3 +552,97 @@ components:
           type: array
           description: 按 trade_date 倒序、同日按 report_type 升序
           items: { $ref: '#/components/schemas/Report' }
+    RiskConfigResponse:
+      type: object
+      description: |
+        `GET/PUT /risk/config` 的返回。开关来源是 JSON 配置文件（`QUANT_RISK_CONFIG`
+        或默认 `data/risk_config.json`），`source` 给出实际路径；文件不存在时返回
+        默认值且 `source_exists=false`（即影子模式）。
+      required:
+        [enabled, mode, max_single_position, max_gross_exposure,
+         max_drawdown_halt, stop_loss, source, source_exists]
+      properties:
+        enabled: { type: boolean, description: true=enforce，false=shadow }
+        mode: { type: string, enum: [shadow, enforce] }
+        max_single_position: { type: number, minimum: 0, maximum: 10 }
+        max_gross_exposure: { type: number, minimum: 0, maximum: 10 }
+        max_drawdown_halt: { type: number, minimum: 0, maximum: 10 }
+        stop_loss: { type: number, minimum: 0, maximum: 10 }
+        source: { type: string, description: 配置文件实际路径 }
+        source_exists: { type: boolean, description: 配置文件是否存在 }
+
+    RiskConfigPatch:
+      type: object
+      description: "`PUT /risk/config` 的部分更新；所有字段可选，未知字段 422。"
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean }
+        max_single_position: { type: number, minimum: 0, maximum: 10 }
+        max_gross_exposure: { type: number, minimum: 0, maximum: 10 }
+        max_drawdown_halt: { type: number, minimum: 0, maximum: 10 }
+        stop_loss: { type: number, minimum: 0, maximum: 10 }
+
+    RiskRule:
+      type: object
+      description: risk/rules.py `RiskRuleSpec`（规则声明）
+      required: [id, name, version, condition, severity, action, params]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        version: { type: string, description: semver }
+        condition: { type: string }
+        severity: { type: string, enum: [info, low, medium, high] }
+        action: { type: string, enum: [reject_order, halt_new_positions, force_exit_signal] }
+        params:
+          type: object
+          description: 参数声明（键为参数名）
+          additionalProperties: { type: object, additionalProperties: true }
+
+    RiskDecision:
+      type: object
+      description: risk/rules.py `RiskDecision`（单笔/组合级判定结果）
+      required: [allowed, rule_id, reason, severity, checks]
+      properties:
+        allowed: { type: boolean }
+        rule_id: { type: string, nullable: true }
+        reason: { type: string, description: 含实际值与阈值，供审计 }
+        severity: { type: string, enum: [info, low, medium, high] }
+        checks:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    RiskAccountStatus:
+      type: object
+      description: |
+        账户级近似风控视图。`equity` / `gross_exposure` 用「现金 + 持仓成本」估算，
+        不是实时估值（`paper_position` 无最新价，行情库与业务库分离）。
+      required: [account_id, equity, gross_exposure, decisions]
+      properties:
+        account_id: { type: string }
+        equity: { type: number }
+        gross_exposure: { type: number }
+        decisions:
+          type: array
+          items: { $ref: '#/components/schemas/RiskDecision' }
+
+    RiskStatus:
+      type: object
+      description: "`GET /risk/status` 的返回；传 account_id 时附带 account 块。"
+      required: [enabled, mode, source, source_exists, config, rules]
+      properties:
+        enabled: { type: boolean }
+        mode: { type: string, enum: [shadow, enforce] }
+        source: { type: string }
+        source_exists: { type: boolean }
+        config:
+          type: object
+          required: [max_single_position, max_gross_exposure, max_drawdown_halt, stop_loss]
+          properties:
+            max_single_position: { type: number }
+            max_gross_exposure: { type: number }
+            max_drawdown_halt: { type: number }
+            stop_loss: { type: number }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/RiskRule' }
+        account: { $ref: '#/components/schemas/RiskAccountStatus' }

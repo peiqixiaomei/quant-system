@@ -38,3 +38,8 @@ research/docs/.h1_confirmatory_run
 deploy/.run/
 *.pid
 *.log.*
+
+# 风控运行时配置：后端 PUT /risk/config 生成，属于本机状态，不提交。
+# 可用 QUANT_RISK_CONFIG 指向仓库外路径。
+data/risk_config.json
+data/risk_config.json.tmp

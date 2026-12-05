@@ -20,12 +20,19 @@
 
 ```python
 from risk.rules import RiskConfig, check_order, check_portfolio
-from risk.gate import gate_orders
+from risk.gate import gate_orders, evaluate_orders
+from risk.config import load_config, save_config
+from risk.equity import estimate_high_water
 
-config = RiskConfig()                      # enabled=False，默认关闭
+config = load_config()                     # 配置文件；缺省 enabled=False 影子模式
 decision = check_order(order, portfolio, config, high_water=None)
 decisions = check_portfolio(portfolio, high_water, config)
+gate = evaluate_orders(ledger, account_id, exec_date, config)
+high_water = estimate_high_water(ledger, account_id, exec_date, access)
 ```
+
+- `evaluate_orders` 返回 `GateEvaluation`：`rejected`、`shadow_rejections`、
+  `stop_loss_flags`、`decisions`。`gate_orders` 等价于 `evaluate_orders(...).rejected`。
 
 - `RiskConfig`：`max_single_position=0.20`、`max_gross_exposure=1.00`、
   `max_drawdown_halt=0.15`、`stop_loss=0.10`、`enabled=False`。
@@ -42,27 +49,52 @@ decisions = check_portfolio(portfolio, high_water, config)
 交易行为的前提下观察规则会触发哪些单。`gate_orders` 在影子模式下不调用
 `reject_order`、不写库。
 
+## 配置来源
+
+- `RiskConfig` 的**唯一开关来源**是 JSON 配置文件：`QUANT_RISK_CONFIG` 环境变量
+  指定的路径，否则默认 `data/risk_config.json`。
+- `risk.config.load_config()` 在文件不存在时返回 `RiskConfig()`（`enabled=False`，
+  影子模式）；JSON 非法或字段非法时记 warning 并回退默认值，不崩溃。
+- `risk.config.save_config()` 原子写入（`.tmp` + `os.replace`）；后端
+  `PUT /risk/config` 写同一文件。
+- `Broker` 每次 `settle` 前重新 `load_config()`，所以改文件或调接口**立即生效**。
+- 20% / 100% / 15% / 10% 仍是初始未调参默认值。
+
 ## 与 paper 串接
 
 ```python
-rejected = gate_orders(ledger, account_id, exec_date, config,
-                       portfolio=None, high_water=None)
-result = broker.settle(account_id, exec_date, access)   # Broker.settle 不变
+broker = Broker(ledger)                      # 每次 settle 读配置文件
+result = broker.settle(account_id, exec_date, access)   # 风控已内置
+
+# 或固定一份配置（测试/回放用），并显式给 high_water
+broker = Broker(ledger, risk_config=RiskConfig(enabled=True))
+result = broker.settle(account_id, exec_date, access, high_water=120_000.0)
 ```
 
-- `gate_orders` 在 `Broker.settle` 之前过滤 `exec_date` 前待成交委托；被拒订单调用
-  `Ledger.reject_order(order_id, reason)` 写 `status='rejected'`，不新建表、不改契约。
-- `paper_order` 没有拒单原因字段（G13），因此原因只通过返回的被拒清单携带，由调用方
-  展示或记录，不塞数据库。
-- 四参数调用保持兼容；`portfolio` / `high_water` 是可选仅关键字参数，不改变默认行为。
+- `Broker.settle` 在取 `pending_orders` 之后、构造 `Order`/调用 `Matcher.execute`
+  之前调用 `evaluate_orders(...)`；被拒订单不再进入撮合，其明细同时进入
+  `SettleResult.risk_rejected` 与 `SettleResult.rejected`（复用现有拒单机制，
+  不新建表、不改契约）。
+- `SettleResult` 新增 `risk_enabled` / `risk_shadow` / `risk_rejected` /
+  `shadow_rejections` / `stop_loss_flags` / `risk_decisions`。`to_dict()` 仅在
+  有风控活动时追加 `"risk"` 块；默认关闭且无规则命中时输出与之前完全一致。
+- 闸门按**委托日**判定：`risk.gate.order_date(row)` 优先读 `order_date`（契约 v0.5
+  起），旧库回退 `trade_date`。`paper_order.trade_date` 在成交后会被改写成成交日，
+  不能用来判断一笔委托是否属于 `exec_date` 之前。
+- `paper_order` 没有拒单原因字段（G13），因此原因只通过返回值携带，不塞数据库。
+- `gate_orders` 四参数调用保持兼容；`portfolio` / `high_water` 是可选仅关键字参数。
 - 未注入 `portfolio` 时，闸门用待成交委托价作标记价、其余持仓退回 `avg_cost` 估值，
   仅是下单前近似，不是真实权益。
 
 ## high_water 与权益重建
 
 `paper_account.cash` 只有当前现金，契约无 `initial_cash`、无历史权益序列。`high_water`
-必须由调用方传入，或通过 `risk.equity.equity_series(ledger, account_id, dates, access)`
-重建。
+必须由调用方传入，或通过 `risk.equity.estimate_high_water(ledger, account_id, exec_date,
+access)` 重建（取 `access.store.dates` 中**严格早于** `exec_date` 的最近 250 个交易日，
+调用 `equity_series` + `high_water_mark`）。
+
+**不含执行日当日收盘**：`Broker.settle` 是开盘撮合，`exec_date` 当天收盘价尚不可知；
+窗口用 `d < exec_date`，包含当日收盘即未来函数。
 
 **重建不是真实历史权益**：`paper_position` 只存当前持仓，`equity_series` 只能按
 「当前持仓 + 历史收盘价」倒推（现金固定为当前现金）。期间买卖、已实现盈亏与费用
