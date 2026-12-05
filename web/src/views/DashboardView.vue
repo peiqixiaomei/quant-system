@@ -1,19 +1,33 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import { BUCKET_ORDER, type BreadthResponse, type HealthResponse, type Signal } from '../api/types'
+import {
+  BUCKET_ORDER,
+  bucketSign,
+  type BreadthResponse,
+  type HealthResponse,
+  type Signal,
+} from '../api/types'
 import { useAsync } from '../composables/useAsync'
-import StateBlock from '../components/StateBlock.vue'
-import SignalBadge from '../components/SignalBadge.vue'
+import { fmtInt } from '../design/format'
+import Panel from '../components/ui/Panel.vue'
+import Stat from '../components/ui/Stat.vue'
+import Chart from '../components/ui/Chart.vue'
+import type { BarPoint } from '../components/ui/chart-types'
+import Badge from '../components/ui/Badge.vue'
+import LoadingState from '../components/ui/LoadingState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
 
-// 默认展示上一自然日（收盘后批量口径）；无数据时由空态提示改选交易日。
+/**
+ * 默认「昨日」：后端无「最近交易日」接口（见报告后端缺口），
+ * 因此默认昨日收盘口径；无数据时空态提示改选交易日。
+ */
 const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
 const date = ref(yesterday)
 
 const health = useAsync<HealthResponse>(() => api.health())
 const breadth = useAsync<BreadthResponse>(() => api.breadth(date.value))
-// GET /signals 返回的是注册表里的信号「定义」清单，不是某日命中结果；
-// 今日命中需 POST /signals/{id}/run，属另一功能，本面板不做。
 const signals = useAsync<Signal[]>(() => api.signals())
 
 onMounted(() => {
@@ -24,24 +38,27 @@ onMounted(() => {
 
 watch(date, () => breadth.run())
 
-const maxCount = computed(() =>
-  Math.max(1, ...Object.values(breadth.data.value?.buckets ?? {})),
-)
+const buckets = computed(() => breadth.data.value?.buckets ?? {})
 
-const orderedBuckets = computed(() => {
-  const b = breadth.data.value?.buckets
-  if (!b) return []
-  return BUCKET_ORDER.map((name) => ({ name, count: b[name] ?? 0 }))
-})
-
-function barClass(name: string) {
-  if (name.startsWith('>=')) return 'pos'
-  if (name.startsWith('<=')) return 'neg'
-  const [lo] = name.split('~')
-  const n = Number(lo)
-  if (Number.isNaN(n) || n === 0) return ''
-  return n > 0 ? 'pos' : 'neg'
+function sumOf(names: readonly string[]): number {
+  return names.reduce((acc, n) => acc + (buckets.value[n] ?? 0), 0)
 }
+
+/** KPI 直接读 11 档 buckets 的合计，不做分档计算。 */
+const upCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 1)))
+const downCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === -1)))
+const flatCount = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 0)))
+const limitUp = computed(() => buckets.value['>=10'] ?? 0)
+const limitDown = computed(() => buckets.value['<=-10'] ?? 0)
+const sample = computed(() => breadth.data.value?.sample ?? 0)
+
+const barPoints = computed<BarPoint[]>(() =>
+  BUCKET_ORDER.map((name) => ({
+    label: name,
+    value: buckets.value[name] ?? 0,
+    sign: bucketSign(name),
+  })),
+)
 
 const healthOk = computed(() => health.data.value?.status === 'ok')
 
@@ -49,86 +66,210 @@ const signalDefs = computed<Signal[]>(() => signals.data.value ?? [])
 const allDraft = computed(
   () => signalDefs.value.length > 0 && signalDefs.value.every((s) => s.status === 'draft'),
 )
+
+const breadthEmpty = computed(
+  () => breadth.status.value === 'success' && (breadth.notFound.value || sample.value === 0),
+)
 </script>
 
 <template>
-  <div>
-    <h1>指挥台</h1>
-
-    <div class="grid cols-2" style="margin-bottom: 16px">
-      <!-- 数据健康 -->
-      <section class="panel">
-        <h2>数据健康 /health</h2>
-        <StateBlock :status="health.status.value" :error="health.error.value">
-          <div class="stat" :class="healthOk ? 'down' : 'up'">
-            {{ healthOk ? '正常' : '异常' }}
-          </div>
-          <div class="muted">
-            状态：{{ health.data.value?.status }} · 后端：{{ health.data.value?.backend ?? '—' }}
-          </div>
-          <div class="muted">
-            日线行数：{{ health.data.value?.stock_daily_rows ?? '—' }} · 数据源：{{
-              health.data.value?.source ?? '—'
-            }}
-          </div>
-        </StateBlock>
-      </section>
-
-      <!-- 已注册信号（定义清单，非今日命中） -->
-      <section class="panel">
-        <h2>已注册信号 /signals</h2>
-        <StateBlock
-          :status="signals.status.value"
-          :error="signals.error.value"
-          :empty="signals.status.value === 'success' && signalDefs.length === 0"
-          :empty-text="signals.notFound.value ? '信号接口尚未就绪（/signals 404）' : '注册表暂无信号定义'"
-        >
-          <div class="stat">
-            {{ signalDefs.length }}<span class="stat-unit">个信号定义</span>
-            <span v-if="allDraft" class="muted"> · 均为 draft</span>
-          </div>
-          <ul class="signal-defs">
-            <li v-for="s in signalDefs" :key="s.id">
-              <strong>{{ s.name }}</strong>
-              <SignalBadge :status="s.status" />
-              <span class="muted">{{ s.id }}</span>
-            </li>
-          </ul>
-          <div class="muted">本面板展示信号定义，非今日命中结果。</div>
-        </StateBlock>
-      </section>
+  <div class="dash">
+    <div class="page-head">
+      <h1>指挥台</h1>
+      <div class="toolbar">
+        <label class="date-label">交易日</label>
+        <input v-model="date" type="date" />
+      </div>
     </div>
 
-    <!-- 涨跌分布 -->
-    <section class="panel">
-      <div class="toolbar">
-        <h2 style="margin: 0">市场涨跌分布 /market/breadth</h2>
-        <input v-model="date" type="date" style="margin-left: auto" />
+    <!-- KPI 一行 -->
+    <Panel dense class="kpi-panel">
+      <LoadingState v-if="breadth.status.value === 'loading'" compact text="涨跌分布加载中" />
+      <ErrorState
+        v-else-if="breadth.status.value === 'error'"
+        compact
+        title="涨跌分布加载失败"
+        :message="breadth.error.value"
+        retryable
+        @retry="breadth.run()"
+      />
+      <EmptyState
+        v-else-if="breadthEmpty"
+        compact
+        text="该交易日无涨跌样本"
+        hint="请换一个交易日（后端 /market/breadth 对无数据返回 404）"
+      />
+      <div v-else class="kpi-row">
+        <Stat label="样本数" :value="fmtInt(sample)" />
+        <Stat label="上涨家数" :value="fmtInt(upCount)" color="up" />
+        <Stat label="下跌家数" :value="fmtInt(downCount)" color="down" />
+        <Stat label="平盘" :value="fmtInt(flatCount)" color="flat" />
+        <Stat label="涨停数" :value="fmtInt(limitUp)" color="up" hint="≥10%" />
+        <Stat label="跌停数" :value="fmtInt(limitDown)" color="down" hint="≤-10%" />
       </div>
+    </Panel>
 
-      <StateBlock
-        :status="breadth.status.value"
-        :error="breadth.error.value"
-        :empty="breadth.status.value === 'success' && (breadth.data.value?.sample ?? 0) === 0"
-        empty-text="该交易日无涨跌样本（后端 404 或无数据）"
-      >
-        <div class="bars">
-          <div v-for="b in orderedBuckets" :key="b.name" class="bar-col">
-            <span class="bar-value">{{ b.count }}</span>
-            <div
-              class="bar"
-              :class="barClass(b.name)"
-              :style="{ height: `${(b.count / maxCount) * 100}%` }"
-            ></div>
-            <span class="bar-label">{{ b.name }}</span>
+    <div class="grid cols-3 main-grid">
+      <!-- 11 档分布 -->
+      <Panel title="涨跌分布 · 11 档" subtitle="/market/breadth" class="span-2">
+        <LoadingState v-if="breadth.status.value === 'loading'" compact />
+        <ErrorState
+          v-else-if="breadth.status.value === 'error'"
+          compact
+          :message="breadth.error.value"
+          retryable
+          @retry="breadth.run()"
+        />
+        <EmptyState
+          v-else-if="breadthEmpty"
+          compact
+          text="该交易日无涨跌样本"
+          hint="请换一个交易日"
+        />
+        <template v-else>
+          <Chart type="bar" :bars="barPoints" :height="260" />
+          <div class="breadth-foot">
+            <span>
+              合计校验
+              <Badge
+                :variant="breadth.data.value?.sum_matches_sample ? 'success' : 'danger'"
+                :label="breadth.data.value?.sum_matches_sample ? '通过' : '不通过'"
+                dot
+              />
+            </span>
+            <span class="muted">样本 {{ fmtInt(sample) }} · 源 {{ breadth.data.value?.source }}</span>
           </div>
+        </template>
+      </Panel>
+
+      <!-- 数据健康 -->
+      <Panel title="数据健康" subtitle="/health">
+        <LoadingState v-if="health.status.value === 'loading'" compact />
+        <ErrorState
+          v-else-if="health.status.value === 'error'"
+          compact
+          :message="health.error.value"
+          retryable
+          @retry="health.run()"
+        />
+        <div v-else class="health">
+          <div class="health-status">
+            <Badge
+              :variant="healthOk ? 'success' : 'danger'"
+              :label="healthOk ? '正常' : '异常'"
+              dot
+            />
+            <span class="muted">{{ health.data.value?.status }}</span>
+          </div>
+          <dl class="kv">
+            <div><dt>db</dt><dd class="mono ellipsis" :title="health.data.value?.db">{{ health.data.value?.db ?? '—' }}</dd></div>
+            <div><dt>backend</dt><dd>{{ health.data.value?.backend ?? '—' }}</dd></div>
+            <div><dt>日线行数</dt><dd class="num">{{ fmtInt(health.data.value?.stock_daily_rows) }}</dd></div>
+            <div><dt>source</dt><dd>{{ health.data.value?.source ?? '—' }}</dd></div>
+          </dl>
         </div>
-        <div class="muted" style="margin-top: 12px">
-          样本 {{ breadth.data.value?.sample }} 只 · 合计校验
-          {{ breadth.data.value?.sum_matches_sample ? '通过' : '不通过' }} · 源
-          {{ breadth.data.value?.source }}
+      </Panel>
+    </div>
+
+    <!-- 信号清单 -->
+    <Panel title="已注册信号" subtitle="/signals · 定义清单，非今日命中">
+      <template #actions>
+        <span v-if="allDraft" class="muted">均为 draft</span>
+      </template>
+      <LoadingState v-if="signals.status.value === 'loading'" compact />
+      <ErrorState
+        v-else-if="signals.status.value === 'error'"
+        compact
+        :message="signals.error.value"
+        retryable
+        @retry="signals.run()"
+      />
+      <EmptyState
+        v-else-if="signals.notFound.value || signalDefs.length === 0"
+        compact
+        text="注册表暂无信号定义"
+        hint="后端 /signals 返回 404 或空列表"
+      />
+      <template v-else>
+        <div class="signal-count">
+          <span class="big num">{{ signalDefs.length }}</span>
+          <span class="muted">个信号定义</span>
         </div>
-      </StateBlock>
-    </section>
+        <ul class="signal-list">
+          <li v-for="s in signalDefs" :key="s.id">
+            <span class="s-name">{{ s.name }}</span>
+            <Badge :variant="s.status" :label="s.status" />
+            <span class="s-id mono muted">{{ s.id }}</span>
+            <span class="s-ver mute num">v{{ s.version }}</span>
+          </li>
+        </ul>
+        <div class="muted signal-note">本面板展示信号定义，非今日命中结果；命中需在「信号」页单信号试跑。</div>
+      </template>
+    </Panel>
   </div>
 </template>
+
+<style scoped>
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-16);
+  margin-bottom: var(--sp-16);
+  flex-wrap: wrap;
+}
+.page-head h1 { margin: 0; }
+.page-head .toolbar { margin-left: auto; }
+.date-label { font-size: var(--fs-12); color: var(--color-text-dim); }
+
+.kpi-panel { margin-bottom: var(--sp-16); }
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--sp-16);
+}
+.main-grid { margin-bottom: var(--sp-16); }
+.span-2 { grid-column: span 2; }
+
+.breadth-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-16);
+  margin-top: var(--sp-12);
+  font-size: var(--fs-12);
+  color: var(--color-text-dim);
+}
+.breadth-foot span { display: inline-flex; align-items: center; gap: var(--sp-8); }
+
+.health { display: flex; flex-direction: column; gap: var(--sp-12); }
+.health-status { display: flex; align-items: center; gap: var(--sp-8); }
+.kv { display: grid; grid-template-columns: 1fr; gap: var(--sp-8); margin: 0; }
+.kv > div { display: flex; gap: var(--sp-12); align-items: baseline; min-width: 0; }
+.kv dt { color: var(--color-text-mute); font-size: var(--fs-11); width: 66px; flex: none; }
+.kv dd { margin: 0; font-size: var(--fs-12); min-width: 0; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.signal-count { display: flex; align-items: baseline; gap: var(--sp-8); margin-bottom: var(--sp-8); }
+.big { font-size: var(--fs-34); font-weight: 700; }
+.signal-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.signal-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: var(--sp-8) 0;
+  border-bottom: 1px solid var(--color-line-soft);
+  min-width: 0;
+}
+.signal-list li:last-child { border-bottom: 0; }
+.s-name { font-weight: 600; }
+.s-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.s-ver { margin-left: auto; flex: none; }
+.signal-note { margin-top: var(--sp-8); }
+
+@media (max-width: 1279px) {
+  .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .span-2 { grid-column: span 1; }
+}
+@media (max-width: 767px) {
+  .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

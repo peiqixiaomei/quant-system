@@ -3,137 +3,225 @@ import { computed, ref } from 'vue'
 import { api } from '../api/client'
 import type { DailyResponse, DailyRow } from '../api/types'
 import { useAsync } from '../composables/useAsync'
-import StateBlock from '../components/StateBlock.vue'
+import { normalizeCode } from '../utils/code'
+import { fmtMoney, fmtPct, fmtVolume, tone } from '../design/format'
+import Panel from '../components/ui/Panel.vue'
+import Stat from '../components/ui/Stat.vue'
+import Chart from '../components/ui/Chart.vue'
+import type { CandlePoint } from '../components/ui/chart-types'
+import DataTable from '../components/ui/DataTable.vue'
+import type { Column } from '../components/ui/types'
+import LoadingState from '../components/ui/LoadingState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+
+const RANGES = [
+  { label: '60 日', value: 60 },
+  { label: '120 日', value: 120 },
+  { label: '250 日', value: 250 },
+] as const
 
 const code = ref('600000.SH')
-const start = ref('')
-const end = ref('')
+const range = ref<number>(60)
 const submitted = ref('')
+const normalized = ref('')
 
-const daily = useAsync<DailyResponse>(() =>
-  api.daily(submitted.value, start.value || undefined, end.value || undefined),
-)
+const daily = useAsync<DailyResponse>(() => api.daily(submitted.value))
 
 function search() {
-  const c = code.value.trim().toUpperCase()
+  const c = normalizeCode(code.value)
   if (!c) return
+  code.value = c
+  normalized.value = c
   submitted.value = c
   daily.run()
 }
 
-const rows = computed<DailyRow[]>(() => daily.data.value?.rows ?? [])
+// 首屏默认查询一次
+search()
 
-// 只做展示用折线：按收盘价等距取点，不做任何指标计算。
-const chart = computed(() => {
-  const closes = rows.value
-    .map((r) => r.close)
-    .filter((v): v is number => typeof v === 'number')
-  if (closes.length < 2) return null
-  const w = 900
-  const h = 220
-  const pad = 8
-  const min = Math.min(...closes)
-  const max = Math.max(...closes)
-  const span = max - min || 1
-  const step = (w - pad * 2) / (closes.length - 1)
-  const points = closes.map((v, i) => {
-    const x = pad + i * step
-    const y = pad + (1 - (v - min) / span) * (h - pad * 2)
-    return `${x.toFixed(1)},${y.toFixed(1)}`
-  })
-  const rising = closes[closes.length - 1] >= closes[0]
-  return { w, h, points: points.join(' '), min, max, rising }
+const allRows = computed<DailyRow[]>(() => daily.data.value?.rows ?? [])
+/** 区间只取尾部 N 根（升序数据）。 */
+const rows = computed<DailyRow[]>(() => {
+  const r = allRows.value
+  return r.length > range.value ? r.slice(r.length - range.value) : r
 })
 
-function fmt(v: number | null, digits = 2) {
-  return v === null || v === undefined ? '—' : v.toFixed(digits)
-}
+const candles = computed<CandlePoint[]>(() =>
+  rows.value.map((r) => ({
+    label: r.trade_date,
+    open: r.open,
+    high: r.high,
+    low: r.low,
+    close: r.close,
+    volume: r.volume,
+    pct: r.pct_chg,
+  })),
+)
 
-function pctClass(v: number | null) {
-  if (v === null) return ''
-  return v > 0 ? 'up' : v < 0 ? 'down' : ''
-}
+/* 指标条：全部由 /market/daily 行数据做展示汇总，不做业务指标计算。 */
+const latest = computed<DailyRow | null>(() => rows.value[rows.value.length - 1] ?? null)
+
+const rangeHigh = computed(() => {
+  const hs = rows.value.map((r) => r.high).filter((v): v is number => typeof v === 'number')
+  return hs.length ? Math.max(...hs) : null
+})
+const rangeLow = computed(() => {
+  const ls = rows.value.map((r) => r.low).filter((v): v is number => typeof v === 'number')
+  return ls.length ? Math.min(...ls) : null
+})
+/** 区间涨跌 = 末收盘相对首日 pre_close（首日无 pre_close 则用首日开盘），仅展示汇总。 */
+const rangeChange = computed(() => {
+  const first = rows.value[0]
+  const last = latest.value
+  if (!first || !last || last.close === null) return null
+  const base = first.pre_close ?? first.open
+  if (base === null || base === 0) return null
+  return ((last.close - base) / base) * 100
+})
+const amountSum = computed(() => {
+  const vals = rows.value.map((r) => r.amount).filter((v): v is number => typeof v === 'number')
+  return vals.length ? vals.reduce((a, b) => a + b, 0) : null
+})
+
+const columns: Column<DailyRow>[] = [
+  { key: 'trade_date', label: '日期', width: '110px', mono: true },
+  { key: 'open', label: '开', align: 'right', format: (v) => fmtMoney(v as number | null) },
+  { key: 'high', label: '高', align: 'right', format: (v) => fmtMoney(v as number | null) },
+  { key: 'low', label: '低', align: 'right', format: (v) => fmtMoney(v as number | null) },
+  { key: 'close', label: '收', align: 'right', format: (v) => fmtMoney(v as number | null) },
+  { key: 'pct_chg', label: '涨跌幅', align: 'right', tone: 'up-down', format: (v) => fmtPct(v as number | null) },
+  { key: 'volume', label: '成交量', align: 'right', format: (v) => fmtVolume(v as number | null) },
+  { key: 'amount', label: '成交额', align: 'right', format: (v) => fmtVolume(v as number | null) },
+]
+
+const empty = computed(() => daily.notFound.value || (daily.status.value === 'success' && allRows.value.length === 0))
+const rangeTone = computed(() => tone(rangeChange.value))
 </script>
 
 <template>
   <div>
-    <h1>行情</h1>
+    <div class="page-head">
+      <h1>行情</h1>
+      <form class="toolbar" @submit.prevent="search">
+        <input v-model="code" type="text" placeholder="代码，如 600000 或 600000.SH" class="code-input" />
+        <button type="submit" :disabled="daily.status.value === 'loading'">查询</button>
+        <div class="range-switch">
+          <button
+            v-for="r in RANGES"
+            :key="r.value"
+            type="button"
+            class="ghost"
+            :class="{ active: range === r.value }"
+            @click="range = r.value"
+          >
+            {{ r.label }}
+          </button>
+        </div>
+      </form>
+    </div>
 
-    <form class="toolbar" @submit.prevent="search">
-      <input v-model="code" type="text" placeholder="代码，如 600000.SH" />
-      <input v-model="start" type="date" title="起始日" />
-      <input v-model="end" type="date" title="结束日" />
-      <button type="submit" :disabled="daily.status.value === 'loading'">查询</button>
-      <span class="muted">日线数据来自 /market/daily</span>
-    </form>
+    <div class="hint muted">
+      输入纯数字自动补后缀（6/9 → .SH，0/2/3 → .SZ，4/8 → .BJ）；后端要求带后缀代码。
+      <span v-if="normalized">当前查询：<b class="mono">{{ normalized }}</b></span>
+    </div>
 
-    <section class="panel" style="margin-bottom: 16px">
-      <h2>收盘价走势（SVG，仅展示）</h2>
-      <StateBlock
-        :status="daily.status.value"
-        :error="daily.error.value"
-        :empty="daily.status.value === 'success' && rows.length === 0"
-        empty-text="该代码/区间无日线数据"
-      >
-        <svg
-          v-if="chart"
-          :viewBox="`0 0 ${chart.w} ${chart.h}`"
-          width="100%"
-          height="220"
-          preserveAspectRatio="none"
-        >
-          <polyline
-            :points="chart.points"
-            fill="none"
-            :stroke="chart.rising ? '#e05b5b' : '#3fa86a'"
-            stroke-width="1.6"
+    <ErrorState
+      v-if="daily.status.value === 'error'"
+      title="行情加载失败"
+      :message="daily.error.value"
+      retryable
+      class="mb"
+      @retry="daily.run()"
+    />
+    <LoadingState v-else-if="daily.status.value === 'loading'" />
+    <EmptyState
+      v-else-if="empty"
+      text="该代码无日线数据"
+      hint="请检查代码是否正确，或该股票在当前数据源中无记录（后端 404）"
+    />
+
+    <template v-else>
+      <!-- 指标条 -->
+      <Panel dense class="mb">
+        <div class="metrics">
+          <Stat label="最新收盘" :value="fmtMoney(latest?.close)" :hint="latest?.trade_date" />
+          <Stat
+            label="涨跌幅"
+            :value="fmtPct(latest?.pct_chg)"
+            :color="tone(latest?.pct_chg)"
+            :hint="latest?.trade_date"
           />
-        </svg>
-        <div v-else class="state">数据点不足，无法绘制走势</div>
-        <div v-if="chart" class="muted" style="margin-top: 8px">
-          区间 {{ rows[0]?.trade_date }} ~ {{ rows[rows.length - 1]?.trade_date }} ·
-          收盘 {{ fmt(chart.min) }} ~ {{ fmt(chart.max) }} · 共 {{ rows.length }} 根
+          <Stat label="区间最高" :value="fmtMoney(rangeHigh)" />
+          <Stat label="区间最低" :value="fmtMoney(rangeLow)" />
+          <Stat label="区间涨跌" :value="fmtPct(rangeChange)" :color="rangeTone" :hint="`${rows.length} 根`" />
+          <Stat label="成交额合计" :value="fmtVolume(amountSum)" hint="区间汇总" />
         </div>
-      </StateBlock>
-    </section>
+      </Panel>
 
-    <section class="panel">
-      <h2>日线明细</h2>
-      <StateBlock
-        :status="daily.status.value"
-        :error="daily.error.value"
-        :empty="daily.status.value === 'success' && rows.length === 0"
-        empty-text="该代码/区间无日线数据"
-      >
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>日期</th>
-                <th>开</th>
-                <th>高</th>
-                <th>低</th>
-                <th>收</th>
-                <th>涨跌幅%</th>
-                <th>成交量</th>
-                <th>成交额</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in rows" :key="r.trade_date">
-                <td>{{ r.trade_date }}</td>
-                <td>{{ fmt(r.open) }}</td>
-                <td>{{ fmt(r.high) }}</td>
-                <td>{{ fmt(r.low) }}</td>
-                <td>{{ fmt(r.close) }}</td>
-                <td :class="pctClass(r.pct_chg)">{{ fmt(r.pct_chg) }}</td>
-                <td>{{ r.volume === null ? '—' : Math.round(r.volume).toLocaleString() }}</td>
-                <td>{{ r.amount === null ? '—' : Math.round(r.amount).toLocaleString() }}</td>
-              </tr>
-            </tbody>
-          </table>
+      <!-- K 线 + 成交量 -->
+      <Panel title="K 线 · 日线" :subtitle="`${normalized} · ${rows.length} 根`" class="mb">
+        <Chart type="candle" :candles="candles" :height="400" empty-text="数据点不足，无法绘制 K 线" />
+        <div class="legend muted">
+          <span class="lg"><i class="sw up" /> 涨（收 ≥ 开）</span>
+          <span class="lg"><i class="sw down" /> 跌（收 &lt; 开）</span>
+          <span>下方为成交量副图（同色，降透明度）</span>
         </div>
-      </StateBlock>
-    </section>
+      </Panel>
+
+      <!-- 明细 -->
+      <Panel title="日线明细" :subtitle="`/market/daily · 区间 ${rows.length} 行（与 K 线同区间）`">
+        <DataTable
+          :columns="columns"
+          :rows="[...rows].reverse()"
+          row-key="trade_date"
+          :max-height="520"
+          dense
+          empty-text="无日线数据"
+        />
+      </Panel>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-16);
+  margin-bottom: var(--sp-8);
+  flex-wrap: wrap;
+}
+.page-head h1 { margin: 0; }
+.page-head .toolbar { margin-left: auto; }
+.code-input { width: 220px; }
+.range-switch { display: inline-flex; gap: 0; }
+.range-switch button { border-radius: 0; border-right-width: 0; }
+.range-switch button:first-child { border-radius: var(--r-6) 0 0 var(--r-6); }
+.range-switch button:last-child { border-radius: 0 var(--r-6) var(--r-6) 0; border-right-width: 1px; }
+.range-switch button.active {
+  color: var(--color-text);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.hint { margin-bottom: var(--sp-16); }
+.hint b { color: var(--color-text); }
+.mb { margin-bottom: var(--sp-16); }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--sp-16);
+}
+.legend { display: flex; gap: var(--sp-16); margin-top: var(--sp-8); flex-wrap: wrap; }
+.lg { display: inline-flex; align-items: center; gap: var(--sp-4); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.sw.up { background: var(--color-up); }
+.sw.down { background: var(--color-down); }
+
+@media (max-width: 1279px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

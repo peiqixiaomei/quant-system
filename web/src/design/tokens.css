@@ -1,0 +1,132 @@
+/*
+ * 设计 token：唯一色值来源。组件与页面只引用变量，不硬编码颜色。
+ * 涨跌语义固定为 A 股习惯：红涨（--color-up）/ 绿跌（--color-down），
+ * 与错误色 --color-danger 解耦。
+ */
+
+:root,
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 背景与层次 */
+  --color-bg: #0b0d12;
+  --color-bg-elevated: #11141b;
+  --color-panel: #141820;
+  --color-panel-2: #1b202b;
+  --color-line: #262c39;
+  --color-line-soft: #1e2430;
+
+  /* 文本 */
+  --color-text: #e8eaf0;
+  --color-text-dim: #9aa3b4;
+  --color-text-mute: #7d8595;
+
+  /* 主色 */
+  --color-accent: #4f8cff;
+  --color-accent-soft: rgba(79, 140, 255, 0.14);
+
+  /* 涨跌与平盘（红涨绿跌） */
+  --color-up: #e05b5b;
+  --color-up-soft: rgba(224, 91, 91, 0.14);
+  --color-down: #3fa86a;
+  --color-down-soft: rgba(63, 168, 106, 0.14);
+  --color-flat: #8b93a5;
+  --color-flat-soft: rgba(139, 147, 165, 0.14);
+
+  /* 语义状态 */
+  --color-warn: #d9a441;
+  --color-warn-soft: rgba(217, 164, 65, 0.12);
+  --color-danger: #ff4d6d;
+  --color-danger-soft: rgba(255, 77, 109, 0.12);
+  --color-success: #2ea043;
+  --color-success-soft: rgba(46, 160, 67, 0.12);
+  --color-info: #56b6c2;
+  --color-info-soft: rgba(86, 182, 194, 0.12);
+
+  /* 字号阶 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-26: 26px;
+  --fs-34: 34px;
+
+  /* 间距阶 */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-8: 8px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-24: 24px;
+  --sp-32: 32px;
+
+  /* 圆角 */
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-12: 12px;
+
+  /* 阴影：深色主题弱化，靠边框分层 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+  /* z-index 层级 */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-dropdown: 100;
+  --z-overlay: 200;
+  --z-modal: 300;
+  --z-toast: 400;
+
+  /* 密度 */
+  --panel-pad: 16px;
+  --panel-pad-dense: 12px;
+  --row-h: 30px;
+  --row-h-dense: 28px;
+
+  --font-sans: ui-sans-serif, system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Consolas, monospace;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  --color-bg: #f5f6f8;
+  --color-bg-elevated: #ffffff;
+  --color-panel: #ffffff;
+  --color-panel-2: #f0f2f5;
+  --color-line: #dfe3ea;
+  --color-line-soft: #eaeef4;
+
+  --color-text: #1a1d24;
+  --color-text-dim: #5a6270;
+  --color-text-mute: #656d7a;
+
+  --color-accent: #2f6feb;
+  --color-accent-soft: rgba(47, 111, 235, 0.1);
+
+  /* 浅色下红/绿需重新取值以满足正文对比度 */
+  --color-up: #c93636;
+  --color-up-soft: rgba(201, 54, 54, 0.1);
+  --color-down: #1f7a4d;
+  --color-down-soft: rgba(31, 122, 77, 0.1);
+  --color-flat: #6b7280;
+  --color-flat-soft: rgba(107, 114, 128, 0.1);
+
+  --color-warn: #9a6b00;
+  --color-warn-soft: rgba(154, 107, 0, 0.1);
+  --color-danger: #c81e3a;
+  --color-danger-soft: rgba(200, 30, 58, 0.08);
+  --color-success: #1a7f37;
+  --color-success-soft: rgba(26, 127, 55, 0.1);
+  --color-info: #0b6e7a;
+  --color-info-soft: rgba(11, 110, 122, 0.1);
+
+  /* 浅色主题阴影可用，但仍以边框为主 */
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+  --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.12);
+}

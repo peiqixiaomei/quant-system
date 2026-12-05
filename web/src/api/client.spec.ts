@@ -21,7 +21,7 @@ describe('api client', () => {
     }
     mockFetch(payload)
     const r = await api.breadth('2026-12-04')
-    const url = (vi.mocked(fetch).mock.calls[0][0] as string)
+    const url = vi.mocked(fetch).mock.calls[0][0] as string
     expect(url).toContain('/api/market/breadth')
     expect(url).toContain('date=2026-12-04')
     expect(r.sample).toBe(2)
@@ -36,5 +36,29 @@ describe('api client', () => {
   it('signals 未实现时抛 404', async () => {
     mockFetch({}, 404)
     await expect(api.signals()).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('signalRun 用 POST 并带 date/params body', async () => {
+    mockFetch({ status: 'ok', count: 0, results: [], meta: {} })
+    await api.signalRun('longtou_shouyin', { date: '2026-12-04', params: { lookback: 10 } })
+    const [url, init] = vi.mocked(fetch).mock.calls[0]
+    expect(url).toContain('/api/signals/longtou_shouyin/run')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(init?.body as string)).toEqual({ date: '2026-12-04', params: { lookback: 10 } })
+  })
+
+  it('422 detail 提取为可读文案', async () => {
+    mockFetch({ detail: 'signal error: 参数 lookback=1 < min 3' }, 422)
+    await expect(api.signalRun('x', { date: '2026-12-04' })).rejects.toMatchObject({
+      status: 422,
+      message: 'HTTP 422 · signal error: 参数 lookback=1 < min 3',
+    })
+  })
+
+  it('paperOrders 走 /paper/accounts/{id}/orders', async () => {
+    mockFetch({ account: { account_id: 'a1' }, orders: [], trades: [], positions: [] })
+    await api.paperOrders('a1')
+    const url = vi.mocked(fetch).mock.calls[0][0] as string
+    expect(url).toContain('/api/paper/accounts/a1/orders')
   })
 })

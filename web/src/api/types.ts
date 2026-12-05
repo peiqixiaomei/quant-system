@@ -1,23 +1,31 @@
 /**
- * 契约类型：对齐 contracts/openapi.yaml v0.1（冻结，不得修改）。
+ * 契约类型：对齐 contracts/openapi.yaml v0.3 + 后端实际返回。
  * 仅描述前端消费到的字段，不臆造后端未声明的业务计算。
  */
 
 export type SignalStatus = 'draft' | 'backtested' | 'retired'
 
-/** components.schemas.Signal */
+/** 参数声明：signals/base.py 的 params spec。 */
+export interface ParamSpec {
+  type: 'int' | 'float' | 'bool' | 'str'
+  default?: unknown
+  min?: number
+  max?: number
+  choices?: string[]
+}
+
+/**
+ * GET /signals 实际返回字段（backend/app/signals_api.py `_LIST_FIELDS`）：
+ * id / name / status / version / params / disclaimer。
+ * 后端不返回 as_of_rule / output / sample_gate —— 不声明、不渲染、不伪造。
+ */
 export interface Signal {
   id: string
   name: string
   status: SignalStatus
+  version: string
+  params: Record<string, ParamSpec>
   disclaimer: string
-  /** 以下为 signal-spec.md 声明字段，后端 /signals 就绪后可能返回 */
-  version?: string
-  inputs?: Array<{ dataset: string; fields: string[] }>
-  params?: Record<string, unknown>
-  as_of_rule?: string
-  output?: { direction: string; score?: string; reason?: string }
-  sample_gate?: number
 }
 
 export interface HealthResponse {
@@ -26,6 +34,8 @@ export interface HealthResponse {
   backend?: string
   stock_daily_rows?: number
   source?: string
+  source_db?: string
+  tables?: Record<string, number>
 }
 
 /** /market/breadth：11 档，左闭右开，合计 = sample */
@@ -48,6 +58,7 @@ export interface DailyRow {
   pct_chg: number | null
   volume: number | null
   amount: number | null
+  is_st?: number | boolean | null
 }
 
 export interface DailyResponse {
@@ -55,6 +66,65 @@ export interface DailyResponse {
   count: number
   source: string
   rows: DailyRow[]
+}
+
+/* ------------------------------------------------------------ /signals/{id}/run */
+
+export interface SignalRunHit {
+  code: string
+  trade_date: string
+  direction: number
+  score: number | null
+  reason: string
+}
+
+/** RunResult.to_dict()，status 可为 ok / no_data / data_unavailable 等。 */
+export interface SignalRunResponse {
+  signal_id: string
+  signal_version: string
+  trade_date: string
+  status: string
+  disclaimer: string
+  params: Record<string, unknown>
+  count: number
+  results: SignalRunHit[]
+  /** no_data 时含 reason；data_unavailable 时含 error。原样展示，不美化。 */
+  meta: Record<string, unknown>
+}
+
+/* -------------------------------------------------------------- /paper/accounts */
+
+export interface PaperAccount {
+  account_id: string
+  name: string
+  cash: number
+  created_at: string
+}
+
+export interface PaperOrder {
+  order_id: string
+  account_id: string
+  code: string
+  side: 'buy' | 'sell'
+  qty: number
+  price: number
+  status: string
+  trade_date: string
+  created_at: string
+}
+
+export interface PaperPosition {
+  account_id: string
+  code: string
+  qty: number
+  avg_cost: number
+}
+
+export interface PaperOrdersResponse {
+  account: PaperAccount
+  orders: PaperOrder[]
+  trades: PaperOrder[]
+  positions: PaperPosition[]
 }
 
 /** 11 档顺序（后端 buckets.py BUCKETS 的顺序，前端只做展示排序） */
@@ -71,3 +141,13 @@ export const BUCKET_ORDER = [
   '7~10',
   '>=10',
 ] as const
+
+/** 档位 -> 涨跌符号（仅展示着色；边界档按 A 股习惯归入涨/跌） */
+export function bucketSign(name: string): -1 | 0 | 1 {
+  if (name === '<=-10') return -1
+  if (name === '>=10') return 1
+  if (name === '-1~1') return 0
+  const lo = Number(name.split('~')[0])
+  if (Number.isNaN(lo)) return 0
+  return lo >= 1 ? 1 : -1
+}
