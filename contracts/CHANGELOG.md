@@ -24,8 +24,8 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
   三段 paths，以及 `RiskConfigResponse` / `RiskConfigPatch` / `RiskRule` /
   `RiskDecision` / `RiskAccountStatus` / `RiskStatus` 六个 schema。
   v0.4–v0.6 已有的 paths 与 schema 一律未改动（不重排、不改写），避免与其他分支 rebase 冲突。
-- 版本号说明：接续 v0.6。`v0.5` 已由 B5 的后端接口补齐占用（尚未合入 master），
-  本版在其上接续为 v0.7。
+- 版本号说明：接续 v0.6。`v0.5` 已由 B5 的后端接口补齐占用，其内容最终以 v0.8
+  合入 master；本版在其上接续为 v0.7。
 - 新增路由：
   - `GET /risk/config`：返回开关（`enabled`）、模式（`shadow`/`enforce`）、四条规则阈值、
     配置来源 `source` 与 `source_exists`。

@@ -100,6 +100,30 @@ def _make_alerts(path: Path) -> None:
     conn.close()
 
 
+def _make_reports(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE report (
+          trade_date DATE NOT NULL, report_type TEXT NOT NULL,
+          schema_version TEXT NOT NULL, data_as_of DATE NOT NULL,
+          has_data INTEGER NOT NULL, disclaimer TEXT NOT NULL DEFAULT '',
+          content_json TEXT NOT NULL, markdown TEXT NOT NULL,
+          generated_at TIMESTAMP NOT NULL,
+          PRIMARY KEY (trade_date, report_type)
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO report VALUES(?,?,?,?,?,?,?,?,?)",
+        ("2024-01-04", "daily_review", "1.0", "2024-01-04", 1,
+         "研究参考 · 不可执行 · 未回测", json.dumps({"breadth": {"sample": 2}}),
+         "# 收盘复盘", "2024-01-04 16:00:00"),
+    )
+    conn.commit()
+    conn.close()
+
+
 _CHILD = r"""
 import json, os
 from fastapi.testclient import TestClient
@@ -137,6 +161,13 @@ with TestClient(app) as c:
     calls.append({"route": "POST /signals/{id}/run", "status": r.status_code,
                   "body": r.json()})
     get("/alerts")
+    get("/reports", {"limit": 5})
+    get("/reports/2024-01-04", route="GET /reports/{date}")
+    get("/risk/config")
+    get("/risk/status")
+    r = c.put("/risk/config", json={"enabled": False})
+    calls.append({"route": "PUT /risk/config", "status": r.status_code,
+                  "body": r.json()})
     r = c.post("/backtest/runs", json={
         "signal_id": "yiyang_chuansixian", "params": {"advanced": False},
         "data_version": "sha256:test", "metrics": {"sharpe": 0.1}})
@@ -157,11 +188,15 @@ def _run(tmp_path: Path) -> list[dict]:
     _make_source(source)
     alerts = tmp_path / "alerts.sqlite"
     _make_alerts(alerts)
+    reports = tmp_path / "reports.sqlite"
+    _make_reports(reports)
     env = dict(os.environ)
     env["QUANT_DB"] = str(tmp_path / "target.duckdb")
     env["QUANT_SOURCE_DB"] = str(source)
     env["QUANT_BUSINESS_DB"] = str(tmp_path / "business.db")
     env["QUANT_ALERTS_DB"] = str(alerts)
+    env["QUANT_REPORTS_DB"] = str(reports)
+    env["QUANT_RISK_CONFIG"] = str(tmp_path / "risk_config.json")
     env["PYTHONPATH"] = os.pathsep.join(
         [str(ROOT), str(ROOT / "backend"), env.get("PYTHONPATH", "")]
     )
@@ -232,6 +267,11 @@ _ROUTE_SCHEMAS = {
     "GET /signals": "Signal",
     "POST /signals/{id}/run": "SignalRunResponse",
     "GET /alerts": "AlertList",
+    "GET /reports": "ReportList",
+    "GET /reports/{date}": "ReportBundle",
+    "GET /risk/config": "RiskConfigResponse",
+    "PUT /risk/config": "RiskConfigResponse",
+    "GET /risk/status": "RiskStatus",
     "POST /backtest/runs": "BacktestRun",
     "GET /backtest/runs/{runId}": "BacktestRun",
     "GET /paper/accounts/{id}/orders": "PaperAccountDetail",
@@ -242,6 +282,14 @@ _ROUTE_SCHEMAS = {
 def test_every_route_matches_contract(tmp_path) -> None:
     calls = _run(tmp_path)
     assert {c["route"] for c in calls} == set(_ROUTE_SCHEMAS)
+    spec_routes = {
+        f"{method.upper()} {path}" for path, ops in SPEC["paths"].items()
+        for method in ops if method in ("get", "post", "put")
+    }
+    assert spec_routes == set(_ROUTE_SCHEMAS), (
+        f"契约有但未覆盖: {sorted(spec_routes - set(_ROUTE_SCHEMAS))}；"
+        f"覆盖了但契约没有: {sorted(set(_ROUTE_SCHEMAS) - spec_routes)}"
+    )
     failures: list[str] = []
     for call in calls:
         route = call["route"]
