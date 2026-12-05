@@ -386,9 +386,13 @@ def verdict(
     """明确回答：原结论「信号无效」是更强、被推翻、还是仍不确定。
 
     只有「存在配置在 BH 校正后显著为正，且该配置参数稳健、随机基准百分位
-    >=95%、成本后仍为正」才可能判为 overturned。否则：
-    - 所有主配置年化超额 <= 0 且 BH 不显著为正 -> stronger
+    >=95%、成本后仍为正」才可能判为 overturned。其余分支按数据形态拆开，
+    文字必须与数据一致：
+    - 空结果 / 无有效配置 -> no_data
     - 方向混杂 -> uncertain
+    - 全为正但未过稳健性 -> positive_but_not_robust
+    - 全为负且存在 BH 显著为负 -> stronger（显著反向）
+    - 全为负但均不显著 -> stronger（证据强度一般）
     """
     positives = []
     negatives = []
