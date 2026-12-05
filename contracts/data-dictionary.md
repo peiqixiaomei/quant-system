@@ -109,6 +109,7 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
 
 | G13 | ~~`paper_order` 只有一列 `trade_date`，成交后原地改写，委托日丢失~~ **v0.8 已修复日期部分** | `order_date` 保存决策日、`fill_date` 保存成交日；旧库由 `paper.migrations.migrate_order_dates` 迁移。`price`/`qty` 仍按 pending=委托值、filled=成交值使用 | 日期可回答「委托日到成交日隔几天」；委托价/成交量与费用仍未单独保留（需 `fill_price/fill_qty/fee`，另案） |
+| G14 | 新股序列**首端** `adj_factor` 为 NULL：全库 2214 只中仅 3 只、共 4 行（001376.SZ 2023-11-03 与 2023-11-06、001326.SZ 2023-11-09、001239.SZ 2023-12-12）。源端（Baostock）上市首日/次日不给复权因子，回填逐字复制不会补 | **接受为已知残差，不做派生侧兜底**（2026-12-06 owner 定案）。巡检 `adj_missing` 保持 WARN 可见；派生侧不臆造 1.0 或次行值 | 仅这 4 行的前复权价算不出，且都在序列首端，不破坏后续链：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`，pct_chg 与 close/pre_close 逐位吻合（001376 首日 753.07、001326 首日 56.99、001239 首日 96.85）。若将来要消，须先改本口径（属契约变更，升版本） |
 
 ## 版本变更
 
