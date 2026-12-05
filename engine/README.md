@@ -126,10 +126,34 @@ pf.settle()                                   # 收盘后
 - 费用/滑点/涨跌停规则只在 `matcher.py` / `limits.py` 里实现一份，模拟盘不得复制。
 - `Portfolio.freeze_cash/release_cash` 供模拟盘预挂单冻结，回测不使用。
 
-## 7. 已知边界
+## 7. 信号回测（T7）
 
-- 数据只有约 120 只股票（2020-09-30 ~ 2026-12-04，M1 子集），**结论不具备统计意义**，
-  只用于验证撮合逻辑与 walkforward 流程。
+`signals/`（B2）与 `engine/`（B3）的接口不同，用 `engine/signal_adapter.py` 适配，
+**不改 `signals/**`**：
+
+| signals 侧 | engine 侧 |
+| --- | --- |
+| `Signal.run(view, date, params)` | `SignalSource.generate(access, date)` |
+| `MarketView`（SQLite，as_of 硬约束） | `StoreView`（内存 `DataStore`，同语义） |
+| `SignalResult` | `SignalRow`（`trade_date` 取决策日） |
+
+`engine/cohort.py` 实现「信号日建仓、持有 H 个交易日」的队列回测：
+
+```
+T 收盘生成信号 → T+1 开盘等权买入 → T+1+H 开盘整批卖出
+预算 = 当日收盘净值 / H，稳态最多 H 个队列在场
+```
+
+`python -m engine.report --db <quant.db> --out-json run.json [--out-md report.md]`
+跑完整套（两个信号 × min_streak 2/3/4 × 持有 5/20 日 + 等权基准），
+输出含每组的指标、指纹与 `content_hash`，两次运行的 hash 相同即逐位可复现。
+
+报告见 `engine/docs/backtest-report.md`。
+
+## 8. 已知边界
+
+- 数据仍在回填：2023-07-20 起才有全市场日线（~5000 只），涨停池 2023-07-10 起
+  但早期每日仅 1~26 行，**报告结论不具备统计意义**，只用于验证链路可复现。
 - 停牌日无行情 → 订单拒单，不做跨停牌的补单重试。
 - 不做盘中撮合、不做部分成交队列，按开盘价一次全额成交（受成交量比例约束）。
 - 信号当日为空不等同清仓：无信号时保持现有持仓。
