@@ -218,11 +218,17 @@ def fetch_code(code: str, start: str, end: str, expected: list[str], *,
 def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> int:
     """对受影响 code 全序列重算 pre_close / pct_chg / is_limit_up / is_limit_down。
 
-    与迁移同一口径：pre_close = 上一交易行 close（序列首行 NULL）；涨跌停按板别阈值，
-    收盘=最高/最低且涨跌幅达到阈值。涨停池覆盖的日期仍以池为准（池数据不在此处重算）。
+    ``pre_close`` **只在为 NULL 时补**（用上一交易行 close），已有非 NULL 值的行一个字
+    都不动。canonical 的 ``pre_close`` 是交易所口径，除权日不等于上一行 close（要按复权
+    因子调整），无条件覆盖会把除权边界行改坏、连带 pct_chg 全错，并让
+    ``repair_preclose`` 依赖的除权判据失效。
 
-    涨跌停阈值**逐行**按该行 ``is_st`` 与 ``trade_date`` 计算：主板 ST 的 band 随日期
-    变化（深市 2026-07-06 起 5% -> 10%），不能按整只 code 只算一次。
+    ``pct_chg`` 与 ``pre_close`` 取值口径一致：``pre_close`` 取自源值（非 NULL）的行
+    保留源 ``pct_chg`` 不重算；``pre_close`` 由上一行补出的行才按新 ``pre_close`` 计算。
+
+    涨跌停按板别阈值，收盘=最高/最低且涨跌幅达到阈值。涨停池覆盖的日期仍以池为准
+    （池数据不在此处重算）。涨跌停阈值**逐行**按该行 ``is_st`` 与 ``trade_date`` 计算：
+    主板 ST 的 band 随日期变化（深市 2026-07-06 起 5% -> 10%），不能按整只 code 只算一次。
     """
     if not codes:
         return 0
@@ -234,14 +240,19 @@ def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> i
     n = 0
     for code in codes:
         rows = dst.execute(
-            "SELECT trade_date,high,low,close,is_st FROM stock_daily"
+            "SELECT trade_date,high,low,close,pre_close,pct_chg,is_st FROM stock_daily"
             " WHERE code=? ORDER BY trade_date",
             (code,)).fetchall()
-        pre = None
+        prev_close = None
         upd = []
         for r in rows:
             close, high, low = r["close"], r["high"], r["low"]
-            pct = C.pct_change(close, pre)
+            # pre_close 守卫：已有非 NULL 值一律保留源值（除权边界行），仅 NULL 才补
+            pre = r["pre_close"] if r["pre_close"] is not None else prev_close
+            if r["pre_close"] is not None:
+                pct = r["pct_chg"]            # 源值不动，与 pre_close 口径一致
+            else:
+                pct = C.pct_change(close, pre)  # 由上一行 close 补出的 pre_close
             lt = pool.get((code, r["trade_date"]))
             if lt is not None:
                 lu = 1 if lt == "up" else 0
@@ -252,7 +263,7 @@ def recompute_derived(dst: sqlite3.Connection, codes: list[str], log=print) -> i
                 lu = 1 if C.is_limit_up(close, high, pre, band) else 0
                 ld = 1 if C.is_limit_down(close, low, pre, band) else 0
             upd.append((pre, pct, lu, ld, code, r["trade_date"]))
-            pre = close
+            prev_close = close
         with dst:
             dst.executemany(
                 "UPDATE stock_daily SET pre_close=?,pct_chg=?,is_limit_up=?,is_limit_down=?"
