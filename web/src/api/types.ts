@@ -100,6 +100,39 @@ export interface SignalRunResponse {
   meta: Record<string, unknown>
 }
 
+/* -------------------------------------------------------------------- /alerts */
+
+/**
+ * GET /alerts 返回的 alert 行（contracts/openapi.yaml v0.4 `Alert`）。
+ * severity 取值域为 alerts/base.py SEVERITIES：info|low|medium|high。
+ * evidence / params 为后端反序列化后的对象，原样展示。
+ */
+export interface Alert {
+  alert_id: string
+  rule_id: string
+  rule_version: string
+  trade_date: string
+  symbol: string
+  severity: 'info' | 'low' | 'medium' | 'high'
+  evidence_key: string
+  reason: string
+  evidence: Record<string, unknown>
+  params: Record<string, unknown>
+  disclaimer: string
+}
+
+/**
+ * GET /alerts 响应（contracts/openapi.yaml v0.4 `AlertList`）。
+ * source=missing 表示预警库不存在（尚未跑过批量），是空态而非错误。
+ */
+export interface AlertListResponse {
+  count: number
+  source: 'db' | 'missing'
+  store: string
+  disclaimer: string
+  alerts: Alert[]
+}
+
 /* -------------------------------------------------------------- /paper/accounts */
 
 export interface PaperAccount {

@@ -55,6 +55,18 @@ describe('api client', () => {
     })
   })
 
+  it('alerts 只发送非空 query params，并解析 AlertList', async () => {
+    mockFetch({ count: 0, source: 'missing', store: 'data/alerts.sqlite', disclaimer: 'x', alerts: [] })
+    const r = await api.alerts({ date: '2026-12-04', rule_id: 'r1', limit: 200 })
+    const url = vi.mocked(fetch).mock.calls[0][0] as string
+    expect(url).toContain('/api/alerts')
+    expect(url).toContain('date=2026-12-04')
+    expect(url).toContain('rule_id=r1')
+    expect(url).toContain('limit=200')
+    expect(url).not.toContain('symbol=')
+    expect(r.source).toBe('missing')
+  })
+
   it('paperOrders 走 /paper/accounts/{id}/orders', async () => {
     mockFetch({ account: { account_id: 'a1' }, orders: [], trades: [], positions: [] })
     await api.paperOrders('a1')
