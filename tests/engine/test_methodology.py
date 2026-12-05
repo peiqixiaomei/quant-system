@@ -132,7 +132,14 @@ def test_verdict_overturned_requires_all_checks():
     r = _result(excess_ann=0.5, equity=eq, bench=[1.0] * len(dates), dates=dates)
     mt = methodology.multiple_testing_for_results([r])
     rob = {"fragile_params": []}
-    out = methodology.verdict([r], mt, {"sig": rob}, {"percentile": 0.99}, {"sig": {"death": None}})
+    out = methodology.verdict(
+        [r],
+        mt,
+        {"sig": rob},
+        {"percentile": 0.99},
+        {"sig": {"death": None}},
+        {"sig": {"n": 20, "positive": 20}},
+    )
     assert out["verdict"] == "overturned"
     assert out["overturned_configs"]
 

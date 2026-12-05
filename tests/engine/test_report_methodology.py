@@ -1,0 +1,118 @@
+"""报告方法论段落：多重检验、参数/分年/起点/随机基准/成本、可信度。"""
+
+from __future__ import annotations
+
+import pytest
+
+from engine import methodology, report
+from tests.engine.test_report_aux import main_db  # noqa: F401 - pytest fixture
+
+
+@pytest.fixture()
+def payload(main_db):  # noqa: F811 - fixture injection
+    return report.run_suite(main_db, start="2023-07-03", end="2024-10-04")
+
+
+def test_payload_has_evidence_and_seed(payload):
+    ev = payload["evidence"]
+    assert ev["seed"] == report.EVIDENCE_SEED
+    assert ev["random_draws"] == report.RANDOM_DRAWS
+    assert ev["universe_boot"] == report.UNIVERSE_BOOT
+    assert ev["multiple_testing"]["tested_n"] == len(payload["results"]) + len(
+        payload["st_control"]
+    )
+    assert ev["multiple_testing"]["expected_false_positives"] == pytest.approx(
+        0.05 * ev["multiple_testing"]["tested_n"]
+    )
+
+
+def test_every_main_result_has_significance_and_credibility(payload):
+    for r in payload["results"]:
+        assert "significance" in r
+        assert "credibility" in r
+        assert 0 <= r["credibility"]["score"] <= 9
+        assert r["credibility"]["rating"] in {"低", "中", "高"}
+        assert r["significance"]["p_value"] == pytest.approx(r["significance"]["p_value"])
+
+
+def test_evidence_per_signal_has_all_required_blocks(payload):
+    for e in payload["evidence"]["per_signal"]:
+        assert e["parameter"]["rows"]
+        assert e["time"]["years"]
+        assert e["starts"]["rows"]
+        assert e["random_benchmark"]["annual_returns"]
+        assert e["universe_bootstrap"]["annual_returns"]
+        assert e["cost"]["rows"]
+        assert e["random_benchmark"]["seed"] == report.EVIDENCE_SEED
+        assert e["universe_bootstrap"]["seed"] == report.EVIDENCE_SEED
+
+
+def test_report_markdown_contains_required_sections(payload):
+    md = report.render_markdown(payload)
+    for heading in (
+        "结论可信度",
+        "多重检验校正",
+        "参数扰动",
+        "分年表现",
+        "起点敏感性",
+        "股票池 bootstrap",
+        "随机选股基准",
+        "成本敏感性",
+        "排除检查",
+    ):
+        assert heading in md
+    assert "期望假阳性" in md
+    assert "Newey-West" in md
+    assert "双侧" in md
+    assert str(report.EVIDENCE_SEED) in md
+
+
+def test_report_markdown_does_not_crash_without_evidence():
+    md = report.render_markdown(
+        {
+            "data_version": {
+                "rows": 0,
+                "codes": 0,
+                "first_date": None,
+                "last_date": None,
+                "sha256": "0" * 64,
+            },
+            "aux": {},
+            "start": "2024-01-01",
+            "end": "2024-12-31",
+            "walkforward": {"train": 250, "test": 60, "step": 60},
+            "top_n": 5,
+            "results": [],
+            "st_control": [],
+            "content_hash": "x",
+            "total_seconds": 0,
+        }
+    )
+    assert "历史版本" in md
+
+
+def test_credibility_rewards_all_components():
+    r = {
+        "signal": "s",
+        "params": {"x": 1},
+        "holding_days": 5,
+        "metrics": {"n_trades": 500},
+        "windows": [{}] * 9,
+        "excess": {"annual_return": 0.1},
+        "excess_returns": [0.01] * 60,
+    }
+    mt = methodology.multiple_testing_for_results([r])
+    out = methodology.credibility(
+        r,
+        mt,
+        {
+            "fragile_params": [],
+            "time": {"best_year_share_of_gain": 0.2, "positive_years": 3},
+            "starts": {"n": 5, "positive": 5},
+        },
+        {"percentile": 0.99},
+        {"death": None},
+    )
+    assert out["components"]["sample"]["score"] == 3
+    assert out["components"]["robustness"]["score"] == 3
+    assert out["score"] >= 6

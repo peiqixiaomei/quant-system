@@ -308,6 +308,59 @@ def universe_bootstrap(
     }
 
 
+def strategy_universe_bootstrap(
+    codes: Sequence[str],
+    run: Callable[[list[str]], dict],
+    *,
+    fraction: float = 0.80,
+    n_boot: int = 20,
+    seed: int = 0,
+    metric: str = "annual_return",
+) -> dict:
+    """策略层面的股票池 bootstrap：随机抽 80% 股票，重跑策略。
+
+    ``run(subset)`` 负责把子股票池注入信号/组合并返回指标。报告里用缓存过的
+    信号行做过滤，避免每个 draw 重新计算信号；这会低估「信号逻辑本身依赖
+    全市场排名」的影响，报告必须注明。
+    """
+    if not codes:
+        raise ValueError("股票池为空")
+    if n_boot <= 0:
+        raise ValueError(f"n_boot 必须为正: {n_boot}")
+    rng = random.Random(seed)
+    rows = []
+    for _ in range(n_boot):
+        subset = random_subset(codes, fraction, rng)
+        try:
+            out = run(subset)
+            rows.append({"n_codes": len(subset), "metric": out.get(metric), "error": None})
+        except Exception as exc:  # noqa: BLE001
+            rows.append(
+                {
+                    "n_codes": len(subset),
+                    "metric": None,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+    values = sorted(r["metric"] for r in rows if r["metric"] is not None)
+    return {
+        "seed": seed,
+        "n_boot": n_boot,
+        "fraction": fraction,
+        "universe_size": len(codes),
+        "subset_size": max(1, int(round(len(codes) * fraction))),
+        "metric": metric,
+        "values": values,
+        "mean": sum(values) / len(values) if values else None,
+        "p5": _quantile(values, 0.05) if values else None,
+        "p50": _quantile(values, 0.50) if values else None,
+        "p95": _quantile(values, 0.95) if values else None,
+        "positive": sum(1 for v in values if v > 0),
+        "n": len(values),
+        "errors": sum(1 for r in rows if r["error"]),
+    }
+
+
 def _subset_equal_weight_equity(
     store: DataStore, dates: Sequence[str], codes: Sequence[str]
 ) -> list[float]:
@@ -381,12 +434,15 @@ def random_stock_benchmark(
     if n_stocks <= 0:
         raise ValueError(f"n_stocks 必须为正: {n_stocks}")
     codes = [c for c in store.codes() if any(store.bar(c, d) for d in dates)]
-    if len(codes) < n_stocks:
-        raise ValueError(f"可用股票 {len(codes)} < n_stocks={n_stocks}")
+    # 小样本库（单测/残缺数据）不足 N 只时，退化为全市场随机排序；报告会记录
+    # ``requested_stocks`` 与 ``effective_stocks``，不能把它当成完整的 5 股基准。
+    effective = min(n_stocks, len(codes))
+    if effective <= 0:
+        raise ValueError("区间内无可用股票")
     rng = random.Random(seed)
     annual = []
     for _ in range(n_draws):
-        basket = rng.sample(codes, n_stocks)
+        basket = rng.sample(codes, effective)
         eq = _subset_equal_weight_equity(store, dates, basket)
         annual.append(metrics.annualized_return(eq))
     annual.sort()
@@ -394,6 +450,7 @@ def random_stock_benchmark(
         "seed": seed,
         "n_draws": n_draws,
         "n_stocks": n_stocks,
+        "effective_stocks": effective,
         "universe_size": len(codes),
         "annual_returns": annual,
         "mean": sum(annual) / len(annual),
@@ -445,6 +502,7 @@ __all__ = [
     "start_date_sensitivity",
     "random_subset",
     "universe_bootstrap",
+    "strategy_universe_bootstrap",
     "bootstrap_trade_returns",
     "random_stock_benchmark",
     "percentile_rank",

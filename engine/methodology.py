@@ -224,6 +224,7 @@ def verdict(
     robustness_by_signal: dict,
     random_bench: dict | None,
     costs_by_signal: dict,
+    strategy_universe_by_signal: dict | None = None,
 ) -> dict:
     """明确回答：原结论「信号无效」是更强、被推翻、还是仍不确定。
 
@@ -258,6 +259,8 @@ def verdict(
                 break
         rob = robustness_by_signal.get(r.get("signal"), {})
         cost = costs_by_signal.get(r.get("signal"), {})
+        su = (strategy_universe_by_signal or {}).get(r.get("signal"), {})
+        su_positive = su.get("n", 0) > 0 and (su.get("positive") or 0) / su["n"] >= 0.95
         if (
             bh_p is not None
             and bh_p <= 0.05
@@ -265,6 +268,7 @@ def verdict(
             and random_bench
             and (random_bench.get("percentile") or 0) >= 0.95
             and cost.get("death") is None
+            and su_positive
         ):
             overturned.append(r)
     if overturned:
