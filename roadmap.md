@@ -28,6 +28,12 @@
 ## M4-M5（后续）
 - 预警批量(B7)、AI 报告(B7)、CI/回归/部署(B8)。
 
+## 已知积压（M2 期间后台推进）
+- **B-1 全量历史行情回填**：Baostock 服务端限流（错误码 10002007，连续 3–4 次查询后静默挂起，需数分钟冷却），单股 8–36s，全量 5,327 只预估 15–30 小时。M1 以 92 只子集收口（链路与口径已验证：600000 2024-01-02 close=5.9002416 与 Baostock 前复权一致、as_of 全覆盖、11 档自洽）。
+  - 执行方式：`python -m data.backfill.backfill --resume --throttle <秒>` 分批续跑，断点续跑幂等。
+  - AkShare 前复权（`stock_zh_a_hist`）在本机被网络策略拦截（push2his.eastmoney.com），**Baostock 是当前唯一可用全区间前复权源**。
+  - 详见 `data/docs/baostock-backfill-report.md`。
+
 ## 验收总则
 - 每任务规格自包含：目标 / 可改文件 / 约束 / 证据。
 - 证据：测试通过 + 口径自洽 + （回测类）可复现无未来函数。
