@@ -8,6 +8,8 @@
 - turnover：源 turn（%）。
 - adj_factor：query_adjust_factor 的 foreAdjustFactor（最近事件 <= trade_date），
   实测精确等于同日 qfq/raw（6 位小数），因此无需再拉一遍不复权序列。
+  例外：除权日当天 OHLC 已在新基准、源 pre_close 也按除权调整（≈ prev_close×adj_t/adj_next），
+  但 foreAdjustFactor 仍是旧值时，整行重定基到次日基准（见 ``rebase_k``），pct_chg 不变。
 - is_limit_up/down：板别阈值 + 收盘=最高/最低（与 T3 同口径，复用 data.migrate.common）。
 - as_of：trade_date 15:30:00（逐行，与 T3 一致）。
 - 停牌（tradestatus=0）：不落 stock_daily（与单日采集口径一致，见报告）。
@@ -30,6 +32,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 import pandas as pd
@@ -114,6 +117,104 @@ def _f(v) -> float | None:
     return None if pd.isna(x) else x
 
 
+# 除权边界容差：与 data.quality.checks.pre_close_chain 同口径。
+PRICE_TOL = 0.011
+REL_TOL = 1e-4
+PRICE_QUANT = Decimal("0.00000001")
+
+
+def _dec(v) -> Decimal | None:
+    if v is None:
+        return None
+    try:
+        return Decimal(str(v))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _sorted_events(events) -> list[tuple[str, Decimal]]:
+    """(date, foreAdjustFactor) 升序；无法解析的行丢弃。纯函数，不缓存状态。
+
+    已是规范化且有序的列表时原样返回（build_rows 预先排序，避免逐行重排）。
+    """
+    if isinstance(events, list) and all(
+            isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], str)
+            and isinstance(x[1], Decimal) for x in events):
+        if all(events[i][0] <= events[i + 1][0] for i in range(len(events) - 1)):
+            return events
+    ev: list[tuple[str, Decimal]] = []
+    for r in events:
+        if len(r) < 3:
+            continue
+        d = r[1]
+        f = _dec(r[2])
+        if d and f is not None:
+            ev.append((str(d), f))
+    ev.sort(key=lambda x: x[0])
+    return ev
+
+
+def fore_factor(events, d: str) -> Decimal | None:
+    """最近事件（事件日 <= d）的 foreAdjustFactor。"""
+    cur = None
+    for ed, ef in _sorted_events(events):
+        if ed <= d:
+            cur = ef
+        else:
+            break
+    return cur
+
+
+def next_factor(events, d: str) -> Decimal | None:
+    """下一个事件（事件日 > d）的 foreAdjustFactor；无后续事件返回 None。"""
+    for ed, ef in _sorted_events(events):
+        if ed > d:
+            return ef
+    return None
+
+
+def rebase_k(events, d: str, prev_close, pre_close_source,
+             prev_adj=None) -> Decimal | None:
+    """除权日因子晚标一天的通用判据：命中返回重定基系数 k = adj_next / adj_t。
+
+    命中条件（全部满足）：
+      1. adj_t == prev_adj（当日因子与上一交易日相同，因子没切）；
+         prev_adj 未给出时跳过该条（窗口首行无前值）；
+      2. adj_next != adj_t（次日因子确实变了）；
+      3. pre_close_source != prev_close 且 pre_close_source ≈ prev_close * adj_t / adj_next
+         （容差 max(1e-4, |expected|*1e-4)）。
+
+    纯函数：只依赖 (events, d, prev_close, pre_close_source, prev_adj)，不累加状态，
+    两次调用输出逐位相等。
+    """
+    adj_t = fore_factor(events, d)
+    adj_next = next_factor(events, d)
+    pc, pre = _dec(prev_close), _dec(pre_close_source)
+    if adj_t is None or adj_next is None or pc is None or pre is None:
+        return None
+    if adj_t <= 0 or adj_next <= 0 or adj_next == adj_t:
+        return None
+    if prev_adj is not None and _dec(prev_adj) != adj_t:
+        return None
+    if pc <= 0:
+        return None
+    expected = pc * adj_t / adj_next
+    tol = max(Decimal(str(PRICE_TOL)), abs(expected) * Decimal(str(REL_TOL)))
+    if abs(pre - pc) <= tol:          # 源 preclose 仍是旧基准，不算晚标
+        return None
+    if abs(pre - expected) > tol:     # 不命中：保留源值，调用方打 warning
+        return None
+    return adj_next / adj_t
+
+
+def scale_price(v, k: Decimal) -> float | None:
+    """价格 × k，Decimal + ROUND_HALF_UP 保留 8 位（canonical 价精度）。"""
+    x = _dec(v)
+    if x is None:
+        return None
+    return float((x * k).quantize(PRICE_QUANT, rounding=ROUND_HALF_UP))
+
+
 def build_rows(code: str, raw_rows: list[list[str]],
                events: list[list[str]]) -> pd.DataFrame:
     """把 Baostock 原始行 + 复权事件转成契约列 DataFrame（不含 as_of）。
@@ -122,28 +223,10 @@ def build_rows(code: str, raw_rows: list[list[str]],
       date,code,open,high,low,close,preclose,volume,amount,turn,pctChg,tradestatus,isST
     events 列：code, dividOperateDate, foreAdjustFactor, backAdjustFactor, adjustFactor
     """
-    # 复权事件按日期升序，供逐日取「最近事件 <= d」的 foreAdjustFactor
-    ev = []
-    for r in events:
-        if len(r) < 3:
-            continue
-        d = r[1]
-        f = _f(r[2])
-        if d and f is not None:
-            ev.append((d, f))
-    ev.sort()
-
-    def fore_factor(d: str) -> float | None:
-        cur = None
-        for ed, ef in ev:
-            if ed <= d:
-                cur = ef
-            else:
-                break
-        return cur
-
+    ev = _sorted_events(events)
     records = []
     prev_close: float | None = None
+    prev_adj: float | None = None
     for r in raw_rows:
         if len(r) < 13:
             continue
@@ -154,25 +237,45 @@ def build_rows(code: str, raw_rows: list[list[str]],
         if r[11] != "1":
             continue
         close = _f(r[5])
-        pre = _f(r[6])
+        pre_source = _f(r[6])
         # pre_close 缺失用同股上一交易日 close（仅序列内，不跨缺口）
-        if pre is None:
-            pre = prev_close
+        pre = pre_source if pre_source is not None else prev_close
         pct = _f(r[10])
         if pct is None and close is not None and pre is not None and pre > 0:
             pct = round((close / pre - 1.0) * 100.0, 4)
         is_st = len(r) > 12 and r[12] == "1"
         band = t3common.limit_band_pct(code, is_st, trade_date=d)
+        open_ = _f(r[2])
         high = _f(r[3])
         low = _f(r[4])
+
+        adj_t = fore_factor(ev, d)
+        adj_next = next_factor(ev, d)
+        k = rebase_k(ev, d, prev_close, pre_source, prev_adj)
+        if k is not None:
+            # 除权日因子晚标一天：OHLC 与 pre_close 已在新基准，整行重定基到次日基准。
+            # pct_chg 保持不变（源端 pct 已按交易所除权口径给出）。
+            open_, high, low, close = (scale_price(v, k) for v in (open_, high, low, close))
+            pre = scale_price(pre, k)
+            adj_t = adj_next
+        elif (adj_next is not None and adj_t is not None and adj_next != adj_t
+              and pre_source is not None and prev_close is not None and prev_close > 0):
+            expected = Decimal(str(prev_close)) * adj_t / adj_next
+            tol = max(Decimal(str(PRICE_TOL)), abs(expected) * Decimal(str(REL_TOL)))
+            if abs(Decimal(str(pre_source)) - Decimal(str(prev_close))) > tol and \
+                    abs(Decimal(str(pre_source)) - expected) > tol:
+                log.warning("除权边界 pre_close 偏离 %s %s: pre_close=%s prev_close=%s "
+                            "expected=%s adj_t=%s adj_next=%s（保留源值）",
+                            code, d, pre_source, prev_close, expected, adj_t, adj_next)
+
         records.append({
             "code": code,
             "trade_date": d,
-            "open": _f(r[2]), "high": high, "low": low, "close": close,
+            "open": open_, "high": high, "low": low, "close": close,
             "pre_close": pre,
             "volume": _f(r[7]), "amount": _f(r[8]),
             "pct_chg": pct, "turnover": _f(r[9]),
-            "adj_factor": fore_factor(d),
+            "adj_factor": float(adj_t) if adj_t is not None else None,
             "is_limit_up": int(t3common.is_limit_up(close, high, pre, band)),
             "is_limit_down": int(t3common.is_limit_down(close, low, pre, band)),
             "is_st": int(is_st),
@@ -180,6 +283,7 @@ def build_rows(code: str, raw_rows: list[list[str]],
         })
         if close is not None:
             prev_close = close
+        prev_adj = float(adj_t) if adj_t is not None else None
     if not records:
         return schema.empty("stock_daily")
     return pd.DataFrame(records)
