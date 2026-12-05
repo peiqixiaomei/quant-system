@@ -448,7 +448,8 @@ def h1_test(
     """
     if sample.empty:
         return {
-            "status": label or "insufficient_sample",
+            # An empty window is never evidence, whatever the caller asked for.
+            "status": "insufficient_sample",
             "n": 0,
             "reason": "no fillable entries in this window",
         }
