@@ -136,10 +136,11 @@ def test_random_stock_benchmark_reproducible():
     assert len(a["annual_returns"]) == 100
 
 
-def test_random_stock_benchmark_rejects_too_few_codes():
+def test_random_stock_benchmark_caps_to_available_codes():
     store, dates = _store()
-    with pytest.raises(ValueError):
-        robustness.random_stock_benchmark(store, dates, n_stocks=99, n_draws=5)
+    out = robustness.random_stock_benchmark(store, dates, n_stocks=99, n_draws=5)
+    assert out["effective_stocks"] == 5
+    assert out["n_stocks"] == 99
 
 
 def test_percentile_rank():
