@@ -67,8 +67,11 @@ def check_api() -> None:
         assert len(b["buckets"]) == 11, b
         assert sum(b["buckets"].values()) == b["sample"], b
         assert b["sum_matches_sample"] is True, b
+        assert b["up_count"] + b["down_count"] + b["flat_count"] == b["sample"], b
         print("[ok] /market/breadth", {"date": b["date"], "sample": b["sample"],
                                        "sum": sum(b["buckets"].values()),
+                                       "up": b["up_count"], "down": b["down_count"],
+                                       "flat": b["flat_count"], "null": b["null_count"],
                                        "buckets": b["buckets"]})
 
 

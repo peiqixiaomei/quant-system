@@ -376,11 +376,15 @@ def daily(code: str, start: str | None, end: str | None) -> list[dict]:
     return out
 
 
-def pct_chgs(date: str) -> list[float]:
+def pct_chg_values(date: str) -> list[float | None]:
+    """当日全部 pct_chg（含 NULL），NULL 保留为 None，用于自洽计数。"""
     col = "CAST(pct_chg AS DOUBLE)" if BACKEND == "duckdb" else "pct_chg"
     out = _rows(
-        f"SELECT {col} AS pct_chg FROM stock_daily"
-        " WHERE trade_date=? AND pct_chg IS NOT NULL",
+        f"SELECT {col} AS pct_chg FROM stock_daily WHERE trade_date=?",
         (date,),
     )
-    return [float(r["pct_chg"]) for r in out]
+    return [None if r["pct_chg"] is None else float(r["pct_chg"]) for r in out]
+
+
+def pct_chgs(date: str) -> list[float]:
+    return [v for v in pct_chg_values(date) if v is not None]
