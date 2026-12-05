@@ -292,7 +292,7 @@ def test_every_route_matches_contract(tmp_path) -> None:
         f"{method.upper()} {path}" for path, ops in SPEC["paths"].items()
         for method in ops if method in ("get", "post", "put")
     }
-    assert spec_routes <= set(_ROUTE_SCHEMAS), (
+    assert spec_routes == set(_ROUTE_SCHEMAS), (
         f"契约有但未覆盖: {sorted(spec_routes - set(_ROUTE_SCHEMAS))}；"
         f"覆盖了但契约没有: {sorted(set(_ROUTE_SCHEMAS) - spec_routes)}"
     )

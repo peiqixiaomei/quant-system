@@ -90,8 +90,17 @@ def _unauthorized() -> HTTPException:
     )
 
 
+PUBLIC_PATHS = frozenset({"/health"})
+
+
 def require_auth(request: Request) -> None:
-    """FastAPI 全局依赖：认证关闭直接放行；开启后按方法与角色判定。"""
+    """FastAPI 全局依赖：认证关闭直接放行；开启后按方法与角色判定。
+
+    ``/health`` 是 liveness 探针，始终免鉴权：deploy 健康检查与前端都不带 token，
+    给它加 401 会让 watchdog 反复重启。
+    """
+    if request.url.path in PUBLIC_PATHS:
+        return
     tokens = token_roles()
     if not tokens:
         return
@@ -107,6 +116,7 @@ def require_auth(request: Request) -> None:
 
 
 __all__ = [
+    "PUBLIC_PATHS",
     "READ_METHODS",
     "ROLES",
     "auth_enabled",
