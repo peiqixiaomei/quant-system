@@ -20,7 +20,10 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    yield
+    try:
+        yield
+    finally:
+        db.close_conn()
 
 
 app = FastAPI(title="Quant System API", version="0.1.0", lifespan=lifespan)

@@ -135,6 +135,23 @@ def get_conn():
     return c
 
 
+def close_conn() -> None:
+    """关闭当前线程的连接。
+
+    DuckDB 的 C++ 析构在进程退出时可能抛 `terminate called without an active
+    exception`（Linux 上实测，Python GC 顺序不确定）。显式关闭可避免，
+    也让 TestClient 退出后能立刻释放文件锁。
+    """
+    c = getattr(_local, "conn", None)
+    if c is None:
+        return
+    _local.conn = None
+    try:
+        c.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("关闭连接失败: %s", exc)
+
+
 def _rows(sql: str, args: tuple = ()) -> list[dict]:
     c = get_conn()
     cur = c.execute(sql, args)
