@@ -142,6 +142,71 @@ def _turnover_coverage(result: dict[str, Any]) -> str:
     )
 
 
+def _cost_by_bps(result: dict[str, Any]) -> dict[float, dict[str, float]]:
+    cost = (result.get("test") or {}).get("cost") or {}
+    return {float(row["bps"]): row for row in cost.get("rows", [])}
+
+
+def _cost_table(results: dict[str, Any]) -> list[str]:
+    lines = [
+        "| 因子 | 毛年化 | Top 换手 | Bottom 换手 | 5bp 净 | 10bp 净 | 20bp 净 | 30bp 净 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    order = ("ABTURN", "REV_5", "LOWVOL_20", "MOM_60_20", "ST_TRANS")
+    for name in order:
+        result = results["factors"].get(name)
+        cost = (result or {}).get("test", {}).get("cost")
+        if not cost or not cost.get("n_periods"):
+            lines.append(f"| {name} | — | — | — | — | — | — | — |")
+            continue
+        rows = _cost_by_bps(result)
+        cells = " | ".join(
+            _pct(rows[bps]["net_ann_return"], 1) if bps in rows else "—"
+            for bps in (5, 10, 20, 30)
+        )
+        lines.append(
+            f"| {name} | {_pct(cost['gross_ann_return'], 1)} | "
+            f"{_pct(cost['top_turnover'], 1)} | {_pct(cost['bottom_turnover'], 1)} | "
+            f"{cells} |"
+        )
+    return lines
+
+
+def _cost_comment(results: dict[str, Any]) -> str:
+    def net(name: str, bps: float) -> float:
+        result = results["factors"].get(name)
+        if not result:
+            return float("nan")
+        row = _cost_by_bps(result).get(bps)
+        return float(row["net_ann_return"]) if row else float("nan")
+
+    parts: list[str] = []
+    abturn = results["factors"].get("ABTURN")
+    if abturn and abturn["test"].get("cost", {}).get("n_periods"):
+        n10, n20, n30 = net("ABTURN", 10), net("ABTURN", 20), net("ABTURN", 30)
+        tail = "30bp 转负" if np.isfinite(n30) and n30 < 0 else "30bp 仍为正"
+        parts.append(
+            f"按 10bp/边计算 ABTURN 净年化约 {_pct(n10, 1)}，20bp 约 {_pct(n20, 1)}，{tail}"
+        )
+    rev20 = net("REV_5", 20)
+    if np.isfinite(rev20):
+        near = "已接近 0" if abs(rev20) < 0.05 else "仍有正收益"
+        parts.append(f"REV_5 在 20bp {near}（{_pct(rev20, 1)}）")
+    low30 = net("LOWVOL_20", 30)
+    low_gross = (results["factors"].get("LOWVOL_20") or {}).get("test", {}).get(
+        "cost", {}
+    ).get("gross_ann_return", float("nan"))
+    ab30 = net("ABTURN", 30)
+    ab_gross = (abturn or {}).get("test", {}).get("cost", {}).get("gross_ann_return", float("nan"))
+    if np.isfinite(low30) and np.isfinite(low_gross) and np.isfinite(ab_gross):
+        low_drag = low_gross - low30
+        ab_drag = ab_gross - ab30
+        cheaper = "LOWVOL_20 对成本最不敏感" if low_drag <= ab_drag else "LOWVOL_20 成本拖累高于 ABTURN"
+        parts.append(f"{cheaper}（30bp 下年化成本 {_pct(low_drag, 1)}，ABTURN 为 {_pct(ab_drag, 1)}）")
+    parts.append("MOM_60_20 毛收益已为负，成本只会使其更差；ST_TRANS 分组无定义，不计算成本")
+    return "；".join(parts) + "。"
+
+
 def _factor_section(result: dict[str, Any], number: int) -> list[str]:
     meta = result["factor"]
     conclusion = result["conclusion"]
@@ -324,7 +389,8 @@ def render_report(results: dict[str, Any]) -> str:
         f"- train：{split['train_start']} ~ {split['train_end']}（{split['train_days']} 日）；"
         f"test：{split['test_start']} ~ {split['test_end']}（{split['test_days']} 日）；"
         f"切点 {split['cut']}",
-        f"- 调仓截面 {stats['rebalance_sections']} 个，合格池平均 "
+        f"- 调仓日 {stats['rebalance_dates_total']} 个，其中 "
+        f"{stats['rebalance_sections']} 个有合格池（其余为空或全被过滤），合格池平均 "
         f"{stats['mean_pool']:.1f} 只，有标签平均 {stats['mean_labeled']:.1f} 只，"
         f"因停牌/缺前向开盘价剔除 {_pct(stats['drop_ratio'], 2)}",
         "",
@@ -343,6 +409,9 @@ def render_report(results: dict[str, Any]) -> str:
         "多空 = G5 − G1，周频年化（52 期）。",
         "- 衰减：因子滞后 1/5/10/20 个交易日后的 IC。",
         "- 换手：Top 组相邻调仓成分变化率；另报全截面 rank 自相关。",
+        "- 交易成本敏感性：每期成本 = `2 × (bps/1e4) × (Top 换手 + Bottom 换手)`，"
+        "多空两条腿都按单边 bps 计、双边收费；年化成本 = 每期成本均值 × 52；"
+        "净年化 = 毛年化 − 年化成本。",
         "- 极值：只对因子值做截面 1%/99% winsorize，收益不做处理。",
         "- 中性化：契约无市值字段，但可由 `float_shares = volume / (turnover/100)`、"
         "`raw_close = close / adj_factor` 推导流通市值，`log(float_mcap)` 截面回归取残差"
@@ -364,6 +433,15 @@ def render_report(results: dict[str, Any]) -> str:
         lines.extend(_factor_section(result, i))
     lines.extend(
         [
+            "### 交易成本敏感性（test，周频）",
+            "",
+            "每期成本 = `2 × (bps/1e4) × (Top 换手 + Bottom 换手)`，多空两条腿都按单边 "
+            "bps 计、双边收费；年化成本 = 每期成本均值 × 52；净年化 = 毛年化 − 年化成本。",
+            "",
+            *_cost_table(results),
+            "",
+            _cost_comment(results),
+            "",
             "## 5. 样本局限（必读）",
             "",
             "- **覆盖仅深市主板**：本快照实际只覆盖深市主板，创业板/科创板/沪市"
@@ -375,7 +453,9 @@ def render_report(results: dict[str, Any]) -> str:
             "其中 14 只最后观测为 ST，与退市/长期停牌一致），但名单层面的偏差依然存在。",
             "- 当前合格池只有 579 只、回填仍在进行，横截面窄、时间短；"
             "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。",
-            "- 未考虑涨跌停不可成交、停牌、交易成本与冲击成本；多空收益是理论值。",
+            "- 未考虑涨跌停不可成交、停牌与冲击成本；交易成本只做了按换手线性计费的"
+            "敏感性表（5/10/20/30bp 单边），未建模冲击成本、借券费用与滑点，"
+            "毛收益仍是理论值。",
             f"- 标签要求 `t+1` 与 `t+1+h` 都有开盘价，信号日后立即停牌的股票被整体剔除"
             f"（{_pct(stats['drop_ratio'], 2)}）。这种剔除不是随机的：停牌常与坏消息相关，"
             "会让空头端看起来更好，多空收益存在向上的方向性偏差。",

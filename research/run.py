@@ -108,6 +108,7 @@ def _label_stats(market: MarketData, config: EvalConfig) -> dict[str, float]:
     labeled = (eligible & fwd.notna()).loc[schedule].sum(axis=1)
     valid = pool > 0
     return {
+        "rebalance_dates_total": int(len(schedule)),
         "rebalance_sections": int(valid.sum()),
         "mean_pool": float(pool[valid].mean()),
         "mean_labeled": float(labeled[valid].mean()),

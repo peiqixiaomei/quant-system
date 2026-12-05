@@ -8,6 +8,7 @@ import pytest
 
 from research.evaluate import (
     _spearman,
+    cost_sensitivity,
     group_returns,
     ic_metrics,
     ic_series,
@@ -75,6 +76,86 @@ def test_top_turnover_detects_complete_replacement():
     )
     turns = top_turnover(scores, dates, n_groups=5)
     assert turns["top_turnover_mean"] == pytest.approx(1.0)
+
+
+def _two_period_groups(first: float, second: float) -> pd.DataFrame:
+    dates = pd.date_range("2024-01-01", periods=2)
+    return pd.DataFrame(
+        {"G1": [0.0, 0.0], "G2": [0.0, 0.0], "G3": [0.0, 0.0],
+         "G4": [first, second], "G5": [first, second]},
+        index=dates,
+    )
+
+
+def _scores_two_dates(first: list[str], second: list[str]) -> pd.DataFrame:
+    dates = pd.date_range("2024-01-01", periods=2)
+    return pd.DataFrame(
+        {
+            **{code: [float(i), np.nan] for i, code in enumerate(first)},
+            **{code: [np.nan, float(i)] for i, code in enumerate(second)},
+        },
+        index=dates,
+    )
+
+
+def test_cost_sensitivity_zero_bps_equals_gross():
+    dates = pd.date_range("2024-01-01", periods=2)
+    groups = _two_period_groups(0.01, 0.01)
+    scores = pd.DataFrame(
+        np.tile(np.arange(20, dtype=float), (2, 1)),
+        index=dates,
+        columns=[f"a{i}" for i in range(20)],
+    )
+    out = cost_sensitivity(groups, scores, dates, bps_per_side=(0,))
+    assert out["rows"][0]["ann_cost"] == 0.0
+    assert out["rows"][0]["net_ann_return"] == pytest.approx(
+        out["gross_ann_return"]
+    )
+    assert out["gross_ann_return"] == pytest.approx(0.52)
+
+
+def test_cost_sensitivity_zero_turnover_costs_nothing():
+    dates = pd.date_range("2024-01-01", periods=2)
+    names = [f"a{i}" for i in range(20)]
+    groups = _two_period_groups(0.01, 0.01)
+    scores = pd.DataFrame(
+        np.tile(np.arange(20, dtype=float), (2, 1)), index=dates, columns=names
+    )
+    out = cost_sensitivity(groups, scores, dates)
+    assert out["top_turnover"] == pytest.approx(0.0)
+    assert out["bottom_turnover"] == pytest.approx(0.0)
+    assert out["n_periods"] == 1
+    for row in out["rows"]:
+        assert row["ann_cost"] == pytest.approx(0.0)
+        assert row["net_ann_return"] == pytest.approx(out["gross_ann_return"])
+
+
+def test_cost_sensitivity_full_replacement_charges_both_legs():
+    dates = pd.date_range("2024-01-01", periods=2)
+    scores = _scores_two_dates(
+        [f"a{i}" for i in range(20)], [f"b{i}" for i in range(20)]
+    )
+    groups = _two_period_groups(0.01, 0.01)
+    out = cost_sensitivity(groups, scores, dates, bps_per_side=(10,))
+    assert out["top_turnover"] == pytest.approx(1.0)
+    assert out["bottom_turnover"] == pytest.approx(1.0)
+    expected_cost = 52 * 2 * (10 / 1e4) * 2
+    assert out["rows"][0]["ann_cost"] == pytest.approx(expected_cost)
+    assert out["rows"][0]["net_ann_return"] == pytest.approx(
+        out["gross_ann_return"] - expected_cost
+    )
+
+
+def test_cost_sensitivity_net_decreases_with_bps():
+    dates = pd.date_range("2024-01-01", periods=2)
+    scores = _scores_two_dates(
+        [f"a{i}" for i in range(20)], [f"b{i}" for i in range(20)]
+    )
+    groups = _two_period_groups(0.01, 0.01)
+    out = cost_sensitivity(groups, scores, dates, bps_per_side=(5, 10, 20, 30))
+    nets = [row["net_ann_return"] for row in out["rows"]]
+    assert nets == sorted(nets, reverse=True)
+    assert len(set(nets)) == len(nets)
 
 
 def test_time_split_is_chronological_and_non_overlapping():

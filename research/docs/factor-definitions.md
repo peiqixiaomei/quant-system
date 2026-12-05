@@ -6,11 +6,11 @@
 
 | 因子 | 版本 | 公式 | 参数 | lookback | 窗口含当日 | 方向 | 合格池 | 极值 | 中性化 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| REV_5 | 1.0.0 | `-(adj_close[t] / adj_close[t-5] - 1)` | window=5 | 5 | 是 | +1 | 非 ST | 1%/99% | 无（另报行业、log(amount) 代理） |
-| MOM_60_20 | 1.0.0 | `adj_close[t-20] / adj_close[t-60] - 1` | long=60, skip=20 | 60 | 否（跳过最近 20 日） | +1 | 非 ST | 1%/99% | 同上 |
-| ABTURN | 1.0.0 | `ln(turnover[t] / mean(turnover[t-20..t-1]))` | window=20 | 21 | 分子含当日，分母不含 | -1（原始值越大越差） | 非 ST | 1%/99% | 同上 |
-| LOWVOL_20 | 1.0.0 | `-std(daily_ret[t-19..t], ddof=1)` | window=20 | 20 | 是 | +1 | 非 ST | 1%/99% | 同上 |
-| ST_TRANS | 1.0.0 | `Σ(last_known_is_st[t-1] - is_st[t])`，t-19..t | window=20 | 20 | 是 | +1 | 含 ST | 1%/99% | 无 |
+| REV_5 | 1.0.0 | `-(adj_close[t] / adj_close[t-5] - 1)` | window=5 | 5 | 是 | +1 | 非 ST | 1%/99% | 规模（推导流通市值）+ 行业 + log(amount) 代理，三版并列 |
+| MOM_60_20 | 1.0.0 | `adj_close[t-20] / adj_close[t-60] - 1` | long=60, skip=20 | 60 | 否（跳过最近 20 日） | +1 | 非 ST | 1%/99% | 规模（推导流通市值）+ 行业 + log(amount) 代理，三版并列 |
+| ABTURN | 1.0.0 | `ln(turnover[t] / mean(turnover[t-20..t-1]))` | window=20 | 21 | 分子含当日，分母不含 | -1（原始值越大越差） | 非 ST | 1%/99% | 规模（推导流通市值）+ 行业 + log(amount) 代理，三版并列 |
+| LOWVOL_20 | 1.0.0 | `-std(daily_ret[t-19..t], ddof=1)` | window=20 | 20 | 是 | +1 | 非 ST | 1%/99% | 规模（推导流通市值）+ 行业 + log(amount) 代理，三版并列 |
+| ST_TRANS | 1.0.0 | `Σ(last_known_is_st[t-1] - is_st[t])`，t-19..t | window=20 | 20 | 是 | +1 | 含 ST | 1%/99% | 样本不足，未报 |
 
 ## 实现口径
 
@@ -25,8 +25,13 @@
 - **ST_TRANS 合格池**：必须包含 ST 股票，否则事件被合格池过滤掉；
   `is_st` 为 NULL 的股票仍然剔除。
 - **极值**：只对因子值做截面 1%/99% winsorize；收益不做处理。
-- **中性化**：库中无市值字段，未做市值中性化；行业表为当前快照，
-  行业 demean 只作稳健性参考；`log(amount)` 只是流动性代理。
+- **中性化**：契约与库内都没有现成市值字段，但可用现有字段推导流通市值：
+  `float_shares = volume / (turnover / 100)`，`float_mcap = float_shares × close / adj_factor`，
+  截面 `log(float_mcap)` 回归取残差即规模中性化版本。这是**推导值**，有噪声
+  （增发/解禁会让流通股数跳变），不是库内字段。行业版本用当前行业快照，
+  存在前视，只作稳健性参考；`log(amount)` 只是流动性代理，不是市值。
+  推导市值含 `-log(turnover)` 成分，因此对 ABTURN 做规模中性化属于机械自中性化，
+  不能解读为“规模解释了收益”。
 
 ## 为什么这些因子可能有效
 

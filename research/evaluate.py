@@ -278,15 +278,24 @@ def group_table(groups: pd.DataFrame, periods_per_year: int = 52) -> dict[str, o
     }
 
 
-def top_turnover(
+def _leg_turnover(
     scores: pd.DataFrame,
     dates: Sequence[pd.Timestamp],
     *,
+    leg: str = "top",
     n_groups: int = 5,
     min_names: int = 20,
-) -> dict[str, float | int]:
-    """Top-quintile membership change and cross-sectional rank autocorrelation."""
-    prev_top: set[str] | None = None
+) -> tuple[list[float], list[float]]:
+    """Per-period membership change and rank autocorrelation for one leg.
+
+    ``leg="top"`` is the top ``1/n_groups`` of the cross-section
+    (``rank > ceil(n * (G-1) / G)``); ``leg="bottom"`` mirrors it with
+    ``rank <= n - cutoff``.  Both legs share the same validity screen, so the
+    returned turnover series are aligned period by period.
+    """
+    if leg not in {"top", "bottom"}:
+        raise ValueError(f"unknown leg: {leg!r}")
+    prev_members: set[str] | None = None
     prev_rank: pd.Series | None = None
     turns: list[float] = []
     autocorrs: list[float] = []
@@ -298,21 +307,87 @@ def top_turnover(
             continue
         rank = section.rank(method="first")
         cutoff = np.ceil(len(section) * (n_groups - 1) / n_groups)
-        top = set(section.index[rank > cutoff])
-        if prev_top is not None and prev_top:
-            turns.append(1.0 - len(top & prev_top) / len(prev_top))
+        if leg == "top":
+            members = set(section.index[rank > cutoff])
+        else:
+            members = set(section.index[rank <= len(section) - cutoff])
+        if prev_members is not None and prev_members:
+            turns.append(1.0 - len(members & prev_members) / len(prev_members))
         if prev_rank is not None:
             common = prev_rank.index.intersection(section.index)
             if len(common) >= 2:
                 autocorrs.append(
                     _spearman(prev_rank.loc[common].to_numpy(), section.loc[common].to_numpy())
                 )
-        prev_top = top
+        prev_members = members
         prev_rank = section
+    return turns, autocorrs
+
+
+def top_turnover(
+    scores: pd.DataFrame,
+    dates: Sequence[pd.Timestamp],
+    *,
+    n_groups: int = 5,
+    min_names: int = 20,
+) -> dict[str, float | int]:
+    """Top-quintile membership change and cross-sectional rank autocorrelation."""
+    turns, autocorrs = _leg_turnover(
+        scores, dates, leg="top", n_groups=n_groups, min_names=min_names
+    )
     return {
         "top_turnover_mean": float(np.mean(turns)) if turns else float("nan"),
         "rank_autocorr_mean": float(np.nanmean(autocorrs)) if autocorrs else float("nan"),
         "n_transitions": len(turns),
+    }
+
+
+def cost_sensitivity(
+    groups: pd.DataFrame,
+    scores: pd.DataFrame,
+    dates: Sequence[pd.Timestamp],
+    *,
+    bps_per_side: Sequence[float] = (5, 10, 20, 30),
+    n_groups: int = 5,
+    min_names: int = 20,
+    periods_per_year: int = 52,
+) -> dict[str, object]:
+    """Net long-short return under proportional one-way trading costs.
+
+    Per period the long-short book trades both legs: cost is
+    ``2 * (bps/1e4) * (top_turnover + bottom_turnover)``, where each turnover
+    is the share of the leg's names that changed versus the previous
+    rebalance.  Annualised cost is the mean per-period cost times
+    ``periods_per_year``; net annual return is gross long-short annual return
+    minus that cost.
+    """
+    top_turns, _ = _leg_turnover(
+        scores, dates, leg="top", n_groups=n_groups, min_names=min_names
+    )
+    bottom_turns, _ = _leg_turnover(
+        scores, dates, leg="bottom", n_groups=n_groups, min_names=min_names
+    )
+    n_periods = min(len(top_turns), len(bottom_turns))
+    gross = float(long_short_metrics(groups, periods_per_year)["ann_return"])
+    rows: list[dict[str, float]] = []
+    if n_periods == 0:
+        per_period = np.array([], dtype=float)
+        mean_cost_unit = float("nan")
+    else:
+        per_period = np.asarray(top_turns[:n_periods]) + np.asarray(
+            bottom_turns[:n_periods]
+        )
+        mean_cost_unit = float(per_period.mean())
+    for bps in bps_per_side:
+        ann_cost = float(2.0 * (bps / 1e4) * mean_cost_unit * periods_per_year)
+        net = gross - ann_cost if np.isfinite(gross) else float("nan")
+        rows.append({"bps": float(bps), "ann_cost": ann_cost, "net_ann_return": float(net)})
+    return {
+        "top_turnover": float(np.mean(top_turns)) if top_turns else float("nan"),
+        "bottom_turnover": float(np.mean(bottom_turns)) if bottom_turns else float("nan"),
+        "gross_ann_return": gross,
+        "rows": rows,
+        "n_periods": n_periods,
     }
 
 
@@ -396,6 +471,8 @@ def _evaluate_window(
     eligible: pd.DataFrame,
     dates: Sequence[pd.Timestamp],
     config: EvalConfig,
+    *,
+    include_cost: bool = False,
 ) -> dict[str, object]:
     ic = ic_series(scores, fwd, dates, min_names=config.min_names)
     groups = group_returns(
@@ -405,7 +482,7 @@ def _evaluate_window(
         n_groups=config.n_groups,
         min_names=config.min_names,
     )
-    return {
+    out: dict[str, object] = {
         "dates": [pd.Timestamp(d).strftime("%Y-%m-%d") for d in dates],
         "ic": ic_metrics(ic),
         "ic_series": {d.strftime("%Y-%m-%d"): float(v) for d, v in ic.items()},
@@ -423,6 +500,16 @@ def _evaluate_window(
         ),
         "coverage": coverage(scores, eligible, dates),
     }
+    if include_cost:
+        out["cost"] = cost_sensitivity(
+            groups,
+            scores,
+            dates,
+            n_groups=config.n_groups,
+            min_names=config.min_names,
+            periods_per_year=config.periods_per_year,
+        )
+    return out
 
 
 def evaluate_factor(
@@ -459,6 +546,6 @@ def evaluate_scores(
         "config": cfg.as_dict(),
         "split": split.as_dict(),
         "train": _evaluate_window(scores, fwd, eligible, train_sched, cfg),
-        "test": _evaluate_window(scores, fwd, eligible, test_sched, cfg),
+        "test": _evaluate_window(scores, fwd, eligible, test_sched, cfg, include_cost=True),
         "all": _evaluate_window(scores, fwd, eligible, list(schedule), cfg),
     }
