@@ -80,31 +80,52 @@ def multiple_testing_for_results(
 
     每个配置一个双侧 p 值；同时给出 Bonferroni 与 BH。``tested_n`` 是「实际
     尝试过的配置总数」，包括报告里试过又放弃的扰动配置（``extra_tested``）——
-    它们没有 p 值，不进入 BH，但必须计入多重尝试次数，否则会低估假阳性。
+    它们没有 p 值，不进入 BH 的排序，但必须计入多重尝试次数，否则会低估假阳性。
+
+    两个校正的 m 不同，且都是对的：
+    - Bonferroni 只依赖 m，按 ``tested_n``（含无 p 值的尝试）校正，回答「连没
+      检验过的选择也算上，最坏情况下还能剩几个」，是保守上界。
+    - BH 需要每个假设都有 p 值，只能按 ``tested_n_with_pvalues`` 校正，回答
+      「对实际进入检验的假设做 FDR 控制后还剩几个」。
+    两个数字不同不是矛盾，是两个问题的答案。评分依据 BH（见 ``_score_significance``）。
     """
     per = [result_significance(r, alpha=alpha, lags=lags) for r in results]
     p_values = [r["p_value"] for r in per]
-    mt = stats.multiple_testing(p_values, alpha=alpha)
-    mt["per_config"] = per
-    mt["lag"] = lags
-    mt["p_value_side"] = "two-sided"
     extra = list(extra_tested or [])
-    # BH/Bonferroni 只在有 p 值的配置上做；tested_n 额外计入无 p 值的尝试。
-    mt["tested_n_with_pvalues"] = len(results)
-    mt["tested_n"] = len(results) + len(extra)
-    mt["extra_tested"] = extra
-    mt["expected_false_positives"] = round(mt["tested_n"] * alpha, 6)
+    tested_n = len(results) + len(extra)
+    tested_n_with_pvalues = len(results)
+    mt = {
+        "tested_n": tested_n,
+        "alpha": float(alpha),
+        "expected_false_positives": round(tested_n * alpha, 6),
+        # Bonferroni 只依赖 m，可以按全尝试数校正（保守上界）。
+        "bonferroni": stats.bonferroni(p_values, alpha, m=tested_n),
+        # BH 需要每个假设都有 p 值，只能按实际进入检验的个数校正。
+        "benjamini_hochberg": stats.benjamini_hochberg(p_values, alpha),
+        "per_config": per,
+        "lag": lags,
+        "p_value_side": "two-sided",
+        "tested_n_with_pvalues": tested_n_with_pvalues,
+        "correction_m": {
+            "bonferroni": tested_n,
+            "benjamini_hochberg": tested_n_with_pvalues,
+        },
+        "extra_tested": extra,
+    }
     mt["expected_false_positives_note"] = (
         "m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，"
-        "不是 7 个拒绝里约有 0.5 个是错的"
+        "不是「拒绝里约有 m×alpha 个是错的」"
     )
     mt["dependence"] = {
         "assumption": "approximate",
         "reason": (
-            "10 个配置高度相关（同一份数据、同一信号族的嵌套参数），"
+            f"{tested_n_with_pvalues} 个配置高度相关（同一份数据、同一信号族的嵌套参数），"
             "BH 只在独立或 PRDS 下严格控 FDR，因此 BH 结果视为近似"
         ),
-        "safe_rule": "Bonferroni 在任意相关结构下都有效；两者都拒绝才认定为真",
+        "safe_rule": (
+            "Bonferroni(m=全尝试数) 在任意相关结构下都有效，但含无 p 值的尝试，是保守上界；"
+            "BH(m=实际检验数) 控 FDR。两者都拒绝才认定为真"
+        ),
     }
     return mt
 
@@ -554,7 +575,7 @@ def checks() -> dict:
                 "对 Bonferroni 与 BH 拒绝数无影响"
             ),
             "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
-            "dependence": "10 个配置高度相关，BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
+            "dependence": "各配置高度相关（同一份数据、同一信号族的嵌套参数），BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
             "expected_fp": "m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」",
         },
         "lookahead": {

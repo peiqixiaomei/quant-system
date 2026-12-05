@@ -608,12 +608,24 @@ def _pp(x: float | None) -> str:
     return "—" if x is None else f"{x * 100:+.2f}pp"
 
 
+def _correction_m(mt: dict) -> dict:
+    """两个校正各自的实际 m；旧 payload 没有 correction_m 时退回旧字段。"""
+    cm = mt.get("correction_m") or {}
+    return {
+        "bonferroni": cm.get("bonferroni", mt["bonferroni"]["tested_n"]),
+        "benjamini_hochberg": cm.get(
+            "benjamini_hochberg", mt.get("tested_n_with_pvalues", mt["tested_n"])
+        ),
+    }
+
+
 def _render_evidence_head(a, payload: dict) -> None:
     """报告开头的可信度结论：先回答「该不该信」，再给明细。"""
     ev = payload.get("evidence")
     if not ev:
         return
     mt = ev["multiple_testing"]
+    cm = _correction_m(mt)
     v = ev["verdict"]
     labels = {
         "stronger": "原结论更强（信号无效）",
@@ -629,11 +641,13 @@ def _render_evidence_head(a, payload: dict) -> None:
     a(
         f"- 多重检验：共测试 **{mt['tested_n']}** 个配置（主表 + ST 对照 + "
         f"试过又放弃的扰动配置 {len(mt.get('extra_tested', []))} 个），"
-        f"其中 {mt.get('tested_n_with_pvalues', mt['tested_n'])} 个有 p 值进入校正；"
+        f"其中 {cm['benjamini_hochberg']} 个有 p 值进入 BH（m={cm['benjamini_hochberg']}）；"
+        f"Bonferroni 按 {cm['bonferroni']} 个全试过的配置校正（m={cm['bonferroni']}），"
+        "是最保守上界；评分依据 BH。"
         f"alpha={mt['alpha']:.2f}，complete null 下期望假阳性 "
         f"**{mt['expected_false_positives']:.2f}** 个；"
-        f"Bonferroni 拒绝 {mt['bonferroni']['n_rejected']} 个，"
-        f"BH 拒绝 {mt['benjamini_hochberg']['n_rejected']} 个。"
+        f"Bonferroni(m={cm['bonferroni']}) 拒绝 {mt['bonferroni']['n_rejected']} 个，"
+        f"BH(m={cm['benjamini_hochberg']}) 拒绝 {mt['benjamini_hochberg']['n_rejected']} 个。"
     )
     a(
         f"- 随机基准与股票池 bootstrap 固定 seed=`{ev['seed']}`、"
@@ -649,7 +663,8 @@ def _render_evidence_head(a, payload: dict) -> None:
     a("### 各配置可信度")
     a("")
     a(
-        "| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3) | 方向 | t | 稳健性(0-3) "
+        "| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3, BH m="
+        f"{cm['benjamini_hochberg']}) | 方向 | t | 稳健性(0-3) "
         "| 合计 | 评级 |"
     )
     a("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -676,7 +691,7 @@ def _render_evidence_head(a, payload: dict) -> None:
     a("")
     a(
         "评分口径：样本 0-3（交易笔数与样本外窗口数）、显著性 0-3（BH 校正后 p；"
-        "原始 p 单独达标不给分，报告以多重检验校正为准）、"
+        f"m={cm['benjamini_hochberg']}，原始 p 单独达标不给分，报告以多重检验校正为准）、"
         "稳健性 0-3（参数扰动、分年、起点、随机基准是否一致支持同一方向）。"
     )
     a(
@@ -714,7 +729,11 @@ def _render_evidence_map(a, ev: dict) -> None:
         a("")
     a("| 节 | 回答的问题 | 读法 |")
     a("| --- | --- | --- |")
-    a("| 4. 多重检验 | 10 个配置里挑最好的，是信号还是运气？ | 校正后 p 仍小，才不是抽样噪声 |")
+    cm = _correction_m(ev["multiple_testing"])
+    a(
+        f"| 4. 多重检验 | {cm['benjamini_hochberg']} 个配置里挑最好的，是信号还是运气？ "
+        "| 校正后 p 仍小，才不是抽样噪声 |"
+    )
     a("| 5. 参数稳健性 | 参数挪 ±20% 结论还在吗？ | 一挪就翻向 = 过拟合 |")
     a("| 6. 时间/起点稳健性 | 是否靠某一年、某个起点撑着？ | 逐年、逐起点同向才可信 |")
     a("| 7. 股票池敏感性 | 换一批股票结论还成立吗？ | bootstrap 分布整体跨零 = 不稳健 |")
@@ -726,13 +745,16 @@ def _render_evidence_map(a, ev: dict) -> None:
 def _render_multiple_testing(a, ev: dict) -> None:
     """第 4 节：多重检验校正。"""
     mt = ev["multiple_testing"]
+    cm = _correction_m(mt)
     a("## 4. 多重检验校正（Bonferroni 与 Benjamini-Hochberg）")
     a("")
     _render_evidence_map(a, ev)
     n_extra = len(mt.get("extra_tested", []))
     a(
         f"- 测试数 **N={mt['tested_n']}**：主表 + ST 对照 "
-        f"{mt.get('tested_n_with_pvalues', mt['tested_n'])} 个有 p 值进入 BH，"
+        f"{cm['benjamini_hochberg']} 个有 p 值进入 BH（m={cm['benjamini_hochberg']}）；"
+        f"Bonferroni 按 {cm['bonferroni']} 个全试过的配置校正（m={cm['bonferroni']}），"
+        "是最保守上界；评分依据 BH。"
         f"另有 {n_extra} 个试过又放弃的扰动/起点配置只计入 N。"
         f"alpha={mt['alpha']:.2f}，**complete null 下期望假阳性 "
         f"{mt['expected_false_positives']:.2f} 个**。"
@@ -746,6 +768,15 @@ def _render_multiple_testing(a, ev: dict) -> None:
         "- 读法：Bonferroni 控制族错误率，最保守；BH 控制 FDR，更适合「先筛一批候选」。"
         "两者都拒绝，才可认为该配置的超额不是多重尝试的运气。"
     )
+    a(
+        f"- **为什么 Bonferroni 拒绝 {mt['bonferroni']['n_rejected']} 个、"
+        f"BH 拒绝 {mt['benjamini_hochberg']['n_rejected']} 个**："
+        f"那 {n_extra} 个扰动配置没有 p 值，Bonferroni 把「试过就算」计入 m，"
+        f"因此它的 m={cm['bonferroni']} 是最坏情况上界——回答的是「如果连没检验过的选择"
+        f"也算上，还能剩几个」，不是对 {cm['benjamini_hochberg']} 个检验的校正；"
+        f"BH 的 m={cm['benjamini_hochberg']} 才是对实际进入检验的假设做的 FDR 控制。"
+        "两个数字不同不是矛盾，是两个问题的答案。"
+    )
     dep = mt.get("dependence") or {}
     if dep:
         a(f"- **BH 的近似性**：{dep.get('reason')}。{dep.get('safe_rule')}。")
@@ -754,7 +785,8 @@ def _render_multiple_testing(a, ev: dict) -> None:
     a("")
     a(
         "| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 方向 | 原始 p "
-        "| Bonferroni p | BH p | BH 拒绝 |"
+        f"| Bonferroni p (m={cm['bonferroni']}) | BH p (m={cm['benjamini_hochberg']}) "
+        "| BH 拒绝 |"
     )
     a("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for i, row in enumerate(mt["per_config"]):

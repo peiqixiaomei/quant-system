@@ -143,15 +143,26 @@ def _validate_alpha(alpha: float) -> float:
     return alpha
 
 
-def bonferroni(p_values: Iterable[float], alpha: float = 0.05) -> dict:
-    """Bonferroni 校正：``p_adj = min(1, p * m)``。"""
+def bonferroni(p_values: Iterable[float], alpha: float = 0.05, *, m: int | None = None) -> dict:
+    """Bonferroni 校正：``p_adj = min(1, p * m)``。
+
+    ``m`` 是**尝试过的假设总数**，可以大于 ``len(p_values)``：报告里试过又放弃的
+    扰动配置没有 p 值，但它们仍然消耗了「挑最好一个」的机会。Bonferroni 只依赖
+    m，因此允许把这些尝试计入，得到最坏情况上界。``m=None`` 时取 ``len(ps)``；
+    ``m < len(ps)`` 会低估校正强度，直接报错。
+    """
     ps = _validate_pvalues(p_values)
     alpha = _validate_alpha(alpha)
-    m = len(ps)
+    if m is None:
+        m = len(ps)
+    m = int(m)
+    if m < len(ps):
+        raise ValueError(f"m 必须 >= p 值个数: m={m}, len(p_values)={len(ps)}")
     adjusted = [min(1.0, p * m) for p in ps]
     return {
         "method": "bonferroni",
         "tested_n": m,
+        "n_p_values": len(ps),
         "alpha": alpha,
         "expected_false_positives": round(m * alpha, 6),
         "p_values": ps,
