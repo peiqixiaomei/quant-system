@@ -1,8 +1,9 @@
-"""T7 信号回测报告生成器（可复现）。
+"""T12 信号回测报告生成器（契约 v0.2 主数据，可复现）。
 
     python -m engine.report --db <quant.db> \
+        --aux-db <aux.db> \
         --out-md engine/docs/backtest-report.md \
-        --out-json /tmp/t7-run1.json
+        --out-json /tmp/t12-run1.json
 
 跑法（固定）：
 - 窗口：train 250 / test 60 / step 60（`engine.walkforward` 默认；每个配置只有
@@ -10,6 +11,10 @@
 - 信号：`longtou_shouyin` min_streak ∈ {2,3,4}；`yiyang_chuansixian` 默认参数。
 - 持有期：5（默认）与 20（对照）。
 - 基准：等权全市场（同日等权买入全部有日线的票，逐日再平衡，无成本）。
+- 补充数据：`stock_meta(is_st)` / `stock_industry` 从**同一个 db** 读；`--aux-db`
+  可选，指向旧库时作为 ST / 行业的后备来源（`signals.auxdata.load_aux`）。
+- ST 对照：默认档（longtou min_streak=3、yiyang 默认）再跑一档
+  `exclude_st=false`、H=5，用于量化 ST 剔除的影响。
 
 输出：md 报告 + json 明细（含每次运行的指纹与 hash，供两次运行比对）。
 """
@@ -18,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sqlite3
 import sys
 import time
 from dataclasses import asdict
@@ -29,8 +35,9 @@ from engine.cohort import (CohortConfig, _closes_by_date,
 from engine.data import DataStore
 from engine.signal_adapter import LimitUpPool, SignalBacktestSource
 from engine.walkforward import WalkForwardConfig
+from signals.auxdata import load_aux
 
-DEFAULT_DB = r"C:/Users/qiaozhilaoge/orca/workspaces/quant-system/m1-t3-landing/data/quant.db"
+DEFAULT_DB = r"C:/Users/qiaozhilaoge/orca/quant-data/quant.db"
 START = "2023-07-20"      # 全市场日线覆盖完整的第一天（此前只有几十只）
 END = "2026-12-04"
 
@@ -42,6 +49,13 @@ CONFIGS = [
 ]
 HOLDINGS = [5, 20]
 
+# ST 剔除对照：每个信号只跑默认档 + H=5，避免配置无限膨胀。
+ST_CONTROL = [
+    ("longtou_shouyin", {"min_streak": 3, "exclude_st": False}),
+    ("yiyang_chuansixian", {"exclude_st": False}),
+]
+ST_CONTROL_HOLDING = 5
+
 
 def _param_label(signal_id: str, params: dict) -> str:
     if not params:
@@ -49,12 +63,71 @@ def _param_label(signal_id: str, params: dict) -> str:
     return ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
 
 
-def run_suite(db: str, start: str = START, end: str = END) -> dict:
+def _load_aux(db: str, aux_db: str | None = None):
+    """从同一个 db（只读）读 stock_meta / stock_industry；aux_db 作为后备。
+
+    返回 ``(Aux, st_as_of)``：``st_as_of`` 是快照时间，用于在报告里标注前视偏差。
+    """
+    path = Path(db)
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        aux = load_aux(conn, aux_db)
+        st_as_of = None
+        for table in ("stock_meta", "stock_universe"):
+            try:
+                row = conn.execute(f"SELECT MAX(as_of) FROM {table}").fetchone()
+            except sqlite3.OperationalError:
+                continue
+            if row and row[0]:
+                st_as_of = str(row[0])[:19]
+                break
+        return aux, st_as_of
+    finally:
+        conn.close()
+
+
+def _run_one(store, pool, calendar, closes, wf_cfg, cache, aux,
+             signal_id, params, holding, start=START, end=END) -> dict:
+    t1 = time.time()
+    src_factory = lambda _p, sid=signal_id, pr=params: SignalBacktestSource(
+        sid, store, pool, pr, cache=cache, aux=aux)
+    wf = run_walkforward_cohorts(
+        store, calendar, src_factory,
+        start=start, end=end,
+        config=CohortConfig(holding_days=holding, top_n=5),
+        wf_config=wf_cfg, slippage_bps=5.0, closes=closes,
+    )
+    row = {
+        "signal": signal_id,
+        "params": params,
+        "param_label": _param_label(signal_id, params),
+        "holding_days": holding,
+        "metrics": wf.metrics(),
+        "benchmark": wf.benchmark_metrics(),
+        "excess": wf.excess(),
+        "windows": [
+            {"test": [w.test_start, w.test_end],
+             "n_periods": w.test_metrics.get("n_periods"),
+             "total_return": w.test_metrics.get("total_return"),
+             "cohorts": w.test_metrics.get("cohorts")}
+            for w in wf.windows
+        ],
+        "fingerprint": wf.fingerprint(),
+        "seconds": round(time.time() - t1, 1),
+    }
+    print(f"[done] {signal_id} {params} H={holding} {row['seconds']}s",
+          file=sys.stderr, flush=True)
+    return row
+
+
+def run_suite(db: str, start: str = START, end: str = END,
+              aux_db: str | None = None) -> dict:
     t0 = time.time()
     store = DataStore.from_db(db, "2023-07-01", end)
     pool = LimitUpPool.from_db(db, "2023-07-01", end)
     calendar = TradingCalendar.from_dates(store.dates)
     closes = _closes_by_date(store)
+    aux, st_as_of = _load_aux(db, aux_db)
     load_seconds = round(time.time() - t0, 1)
 
     wf_cfg = WalkForwardConfig(train=250, test=60, step=60)
@@ -63,35 +136,19 @@ def run_suite(db: str, start: str = START, end: str = END) -> dict:
     results = []
     for signal_id, params in CONFIGS:
         for holding in HOLDINGS:
-            t1 = time.time()
-            src_factory = lambda _p, sid=signal_id, pr=params: SignalBacktestSource(
-                sid, store, pool, pr, cache=cache)
-            wf = run_walkforward_cohorts(
-                store, calendar, src_factory,
-                start=start, end=end,
-                config=CohortConfig(holding_days=holding, top_n=5),
-                wf_config=wf_cfg, slippage_bps=5.0, closes=closes,
-            )
-            results.append({
-                "signal": signal_id,
-                "params": params,
-                "param_label": _param_label(signal_id, params),
-                "holding_days": holding,
-                "metrics": wf.metrics(),
-                "benchmark": wf.benchmark_metrics(),
-                "excess": wf.excess(),
-                "windows": [
-                    {"test": [w.test_start, w.test_end],
-                     "n_periods": w.test_metrics.get("n_periods"),
-                     "total_return": w.test_metrics.get("total_return"),
-                     "cohorts": w.test_metrics.get("cohorts")}
-                    for w in wf.windows
-                ],
-                "fingerprint": wf.fingerprint(),
-                "seconds": round(time.time() - t1, 1),
-            })
-            print(f"[done] {signal_id} {params} H={holding} "
-                  f"{results[-1]['seconds']}s", file=sys.stderr, flush=True)
+            results.append(_run_one(store, pool, calendar, closes, wf_cfg,
+                                    cache, aux, signal_id, params, holding,
+                                    start=start, end=end))
+
+    st_control = []
+    for signal_id, params in ST_CONTROL:
+        row = _run_one(store, pool, calendar, closes, wf_cfg,
+                       cache, aux, signal_id, params,
+                       ST_CONTROL_HOLDING, start=start, end=end)
+        # 对照表里 exclude_st 单列，参数标签不重复展示。
+        row["param_label"] = _param_label(
+            signal_id, {k: v for k, v in params.items() if k != "exclude_st"})
+        st_control.append(row)
 
     payload = {
         "start": start,
@@ -99,12 +156,23 @@ def run_suite(db: str, start: str = START, end: str = END) -> dict:
         "walkforward": asdict(wf_cfg),
         "top_n": 5,
         "slippage_bps": 5.0,
+        "aux": {
+            **aux.describe(),
+            "has_st": aux.has_st,
+            "has_industry": aux.has_industry,
+            "st_codes": len(aux.st_codes),
+            "industry_codes": len(aux.industry),
+            "st_as_of": st_as_of,
+            "aux_db": aux_db,
+            "degraded": not (aux.has_st and aux.has_industry),
+        },
         "data_version": store.version(),
         "load_seconds": load_seconds,
         "total_seconds": round(time.time() - t0, 1),
         "results": results,
+        "st_control": st_control,
     }
-    payload["content_hash"] = _content_hash(results)
+    payload["content_hash"] = _content_hash(results + st_control)
     return payload
 
 
@@ -136,26 +204,69 @@ def _f(x: float | None, nd: int = 2) -> str:
 
 def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = None) -> str:
     dv = payload["data_version"]
+    aux = payload.get("aux", {})
     lines: list[str] = []
     a = lines.append
 
-    a("# T7 信号回测报告（B3 回测引擎 × B2 信号）")
+    a("# T12 信号回测报告（契约 v0.2 主数据 · B3 回测引擎 × B2 信号）")
     a("")
-    a("## ⚠️ 样本说明：当前结论不具备统计意义")
+    a("## 历史版本（T7，保留以便对照）")
+    a("")
+    a("上一版报告（T7）在**无 ST、无行业**的数据版本上运行：`rows=4206402`、"
+      "`codes=5327`、`2023-07-03 ~ 2026-12-04`、`sha256=343d795ce9c79156…`，"
+      "`content_hash=b01db841242d78360246c998ab07532f64b23a482deb50bf1d04a9345a7e70ba`。"
+      "其结论：")
+    a("")
+    a("- `longtou_shouyin` 三档 min_streak（2/3/4）× H∈{5,20} 全部深度负超额"
+      "（年化超额 −52.7% ~ −85.0%），min_streak=3、H=5 年化 −44.59%、胜率 34.41%。")
+    a("- `yiyang_chuansixian` 默认参数 H=5 年化 −3.02%、H=20 年化 −8.86%，"
+      "年化超额 −28.90% / −34.74%，与外部文档「一阳穿四线 20 日跑输 −1.19pp」符号一致。")
+    a("- 当时两个信号的 `exclude_st` 均**未生效**（无 ST 数据源），"
+      "`longtou_shouyin` 的 `scope=sector` **降级为 market**。")
+    a("- 旧报告的样本外区间为 2024-07-31 ~ 2026-10-26 的 9 段 × 60 日。")
+    a("")
+    a("本版（T12）在契约 v0.2 主数据上补齐 `stock_meta(is_st)` 与 `stock_industry` 后重跑；"
+      "两版的数据库不同（见下方样本说明），**指标不可直接逐位对照**，只能对照方向。")
+    a("")
+    a("## ⚠️ ST 快照前视偏差（必须与所有含 ST 剔除的指标一起读）")
+    a("")
+    a(f"- `stock_meta.is_st` 是**当前快照**（`as_of={aux.get('st_as_of') or '—'}`，"
+      f"{aux.get('st_codes', 0)} 只被标为 ST），不是历史逐日的 ST 状态。")
+    a("- 用它判定历史某日某票是否 ST，等于「今天知道这只票**后来**被 ST」——"
+      "这是**前视偏差**。真实交易中，T 日只能知道 T 日之前的 ST 状态。")
+    a("- 默认行为：`exclude_st=true` 照常生效（业务上更接近「避开 ST」的意图），"
+      "但本节指标因此**带有前视偏差，不能当作可交易收益**。")
+    a("- 对照：下方「ST 剔除对照」表把默认档再跑一档 `exclude_st=false`，"
+      "两版并列，用于量化 ST 剔除到底影响多少。若两版差异很小，说明 ST 票在"
+      "本样本中本就很少命中，前视偏差对结论的影响可忽略；差异大则必须等"
+      "历史逐日 ST 数据落地后重跑。")
+    a("")
+    a("## ⚠️ 样本说明：样本仍在增长，结论仍不具统计意义")
     a("")
     a(f"- 本次回测的数据版本：`rows={dv['rows']}`、`codes={dv['codes']}`、"
       f"`{dv['first_date']} ~ {dv['last_date']}`、`sha256={dv['sha256'][:16]}…`。")
-    a("- 日线全量回填**仍在进行中**：2023-07-19 及以前每日只有 144~946 只，"
-      "2023-07-20 起才有全市场（5008 只）。涨停池从 2023-07-10 起有数据，"
-      "但 2023 年日均仅 18 行（最少 1、最多 38），2024 年起日均 44 行，"
-      "仍明显低于真实涨停家数。")
+    a("- **canonical 库的 `stock_daily` 仍在后台回填**：当前样本只覆盖 "
+      f"{dv['codes']} 只股票（T7 旧库为 5327 只），远小于全市场。"
+      "因此本报告的命中数、批次、基准都建立在残缺股票池上。")
     windows = payload["results"][0]["windows"] if payload["results"] else []
     if windows:
-        a(f"- 因此本报告的样本外区间只有 **{windows[0]['test'][0]} ~ "
-          f"{windows[-1]['test'][1]} 的 {len(windows)} 段 × 60 个交易日**，"
-          "且早期涨停池严重缺失会直接压低 `longtou_shouyin` 的命中数。")
-    a("- **结论：当前所有指标仅用于验证「信号 → 撮合 → 绩效」链路可复现，"
-      "不能作为信号有效性的证据。数据补齐后必须重跑本报告。**")
+        a(f"- 本报告的样本外区间为 **{windows[0]['test'][0]} ~ "
+          f"{windows[-1]['test'][1]} 的 {len(windows)} 段 × 60 个交易日**。")
+    a("- **结论：样本仍在增长，当前所有指标仅用于验证「信号 → 撮合 → 绩效」链路"
+      "可复现，不具统计意义，不能作为信号有效性的证据。数据补齐后必须重跑本报告。**")
+    a("")
+    a("### 补充数据接入状态（aux）")
+    a("")
+    a("| 项 | 取值 |")
+    a("| --- | --- |")
+    a(f"| `st_source` | `{aux.get('st_source')}` |")
+    a(f"| `industry_source` | `{aux.get('industry_source')}` |")
+    a(f"| ST 代码数 | {aux.get('st_codes', 0)} |")
+    a(f"| 行业映射代码数 | {aux.get('industry_codes', 0)} |")
+    a(f"| `degraded` | `{str(aux.get('degraded')).lower()}` |")
+    a("")
+    a("`degraded=false` 表示 ST 与行业映射均已就绪，`exclude_st` 与 `scope=sector` "
+      "不再降级。`aux_db` 为 `None` 表示只从主库读取。")
     a("")
     a("## 1. 口径")
     a("")
@@ -186,15 +297,15 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("| --- | --- | --- |")
     a("| `turnover` | 全为 NULL | `yiyang` 的流通市值排雷无法判定 → 该条被跳过（"
       "`no_float_mv` 计数），即**市值 < 20 亿的票未被剔除**；换手率 ≤ 30% 同样跳过 |")
-    a("| ST 标记 | 无数据源（无 `stock_meta`/`stock_universe`） | 两个信号的 "
-      "`exclude_st` 均未生效 |")
-    a("| 行业映射 | 无数据源 | `longtou_shouyin` 的 `scope=sector` 降级为 "
-      "`market`（meta 标 `degraded`） |")
+    a(f"| ST 标记 | `{aux.get('st_source')}`（{aux.get('st_codes', 0)} 只） | "
+      "两个信号的 `exclude_st` 已生效；但 ST 为**当前快照**，见上文前视偏差一节 |")
+    a(f"| 行业映射 | `{aux.get('industry_source')}`（{aux.get('industry_codes', 0)} 只） | "
+      "`longtou_shouyin` 的 `scope=sector` 不再降级为 `market` |")
     a("| `adj_factor` | 全为 NULL | 仅影响复权自洽性校验，不影响撮合（OHLC 已是前复权） |")
     a("| `pct_chg` | 全为 NULL | `longtou_shouyin` 的首阴判定退回 `close < pre_close` |")
     a("")
-    a("所以本报告的 `yiyang` 命中集**比原文档宽**（少了市值/换手两道排雷），"
-      "`longtou` 的龙头口径**比设计宽**（market 而非 sector）。")
+    a("所以本报告的 `yiyang` 命中集**仍比原文档宽**（少了市值/换手两道排雷）；"
+      "`longtou` 的龙头口径本版已恢复为 `sector`（不再降级）。")
     a("")
     a("## 2. 指标表")
     a("")
@@ -222,11 +333,38 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
       f"{_f(payload['results'][0]['benchmark']['sharpe'])}、最大回撤 "
       f"{_pct(payload['results'][0]['benchmark']['max_drawdown'])}。")
     a("")
-    a("**`longtou_shouyin` 的大幅负收益不是撮合问题**：另做逐票事件研究"
-      "（T+1 开盘买、T+1+H 开盘卖、不加成本），min_streak=3 的 score 前 5 命中票"
-      "在样本外区间 H=5 平均 **−0.96%**（n=1,493，胜率 39.4%）、H=20 平均 "
-      "**−3.14%**（n=1,440，胜率 31.3%）。即命中票本身就系统性下跌，与组合回测"
-      "方向一致；这也解释了为何三种 min_streak 全部深度为负。")
+    a("**`longtou_shouyin` 的负收益需与 `scope` 口径一起读**：T7 旧报告在无行业映射时"
+      "把 `scope=sector` 降级为 `market`；本版已接入 `stock_industry`，"
+      "`scope=sector` 生效，命中集会比旧版更窄。两版指标不可逐位对照。")
+    a("")
+    a("### ST 剔除对照（默认档 × H=5）")
+    a("")
+    a("同一信号、同一参数，仅切换 `exclude_st`；`true` 版带前视偏差（见文首），"
+      "`false` 版不剔除。差值即 ST 剔除在本样本中的影响。")
+    a("")
+    a("| 信号 | 参数 | exclude_st | 交易笔数 | 年化 | 胜率 | 信号行数 | 批次数 |")
+    a("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    for ctl in payload.get("st_control", []):
+        base = next(
+            (r for r in payload["results"]
+             if r["signal"] == ctl["signal"]
+             and r["holding_days"] == ctl["holding_days"]
+             and {k: v for k, v in r["params"].items() if k != "exclude_st"}
+             == {k: v for k, v in ctl["params"].items() if k != "exclude_st"}),
+            None,
+        )
+        for r, flag in ((base, True), (ctl, False)):
+            if r is None:
+                continue
+            m = r["metrics"]
+            a(f"| {r['signal']} | {ctl['param_label']} | "
+              f"`{str(flag).lower()}` | {m['n_trades']} | "
+              f"{_pct(m['annual_return'])} | {_pct(m['win_rate'])} | "
+              f"{m.get('signal_rows', 0)} | {m.get('cohorts', 0)} |")
+    a("")
+    a("对照读法：`exclude_st=true` 的信号行数应少于 `false`（被剔除的 ST 票），"
+      "两者收益差就是「避开 ST」这一动作在本样本上的贡献。由于 ST 是当前快照，"
+      "`true` 版的收益差里混有前视成分，**不能当作可实现收益**。")
     a("")
     a("### 逐窗口（test 段收益）")
     a("")
@@ -251,7 +389,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("| 方法 | 逐票事件研究：每只命中票持 n 日，与同日等权比较 | 组合回测：每日取 score 前 5 等权、队列持有 H 日 |")
     a("| 收益口径 | `close[i+n]/close[i]−1`，无成本 | T+1 开盘成交，含 5bps 滑点与全部费用 |")
     a("| 去重 | 同票 10 个交易日内只记首次 | 每日按 score 排序取前 5（天然限制重复） |")
-    a("| 样本 | 2023-10-28 ~ 2026-10-27，5,224 只，n=5,949 | 2024-07 ~ 2026-12，约 5,100 只/日 |")
+    a(f"| 样本 | 2023-10-28 ~ 2026-10-27，5,224 只，n=5,949 | "
+      f"{payload['start']} ~ {payload['end']}，{dv['codes']} 只（仍在回填） |")
     a("| 20 日超额 | −1.19pp | 见下表 |")
     a("")
     for r in payload["results"]:
@@ -265,8 +404,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
           f"{_pct(e['annual_return'])}（区间累计超额 {_pct(e['total_return'])}）→ {verdict}。")
     a("")
     a("**符号一致、幅度不同，需分开读**：原文档的 −1.19pp 是「单次事件、20 日」的"
-      "超额；本报告的 −34.74% 是「年化」。−1.19pp / 20 日 ≈ −14%/年，再叠加"
-      "每日只取 score 前 5 的二次筛选与全部成本，才放大到 −34.74%/年。"
+      "超额；本报告给出的是「年化」。−1.19pp / 20 日 ≈ −14%/年，再叠加"
+      "每日只取 score 前 5 的二次筛选与全部成本，幅度会进一步放大。"
       "两者不矛盾，但**不能用本报告的数字直接替换原文档的 −1.19pp**。")
     a("")
     a("判定与原因分析：")
@@ -279,7 +418,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("3. **若符号相反，优先查三处**：(a) 组合层每日只取 score 前 5，而 score 由量比与"
       "实体强度归一化，等于在原信号上又加了一层「更猛优先」的筛选；原文档的分桶显示"
       "「量越大、实体越猛，之后反而越跑输」，两者方向相反，需要单独验证。"
-      "(b) 本报告样本期只有原文档的后 2/3，且股票池仍在回填。"
+      "(b) 本报告样本期与原文档基本重合，但股票池只覆盖 600 余只（仍在回填）。"
       "(c) 本报告含成本、T+1 开盘成交，原文档是收盘买入无成本。")
     a("4. 无论符号如何，本报告样本外区间短、股票池不完整（见开头样本说明），"
       "**不能作为推翻或确认原结论的证据**；数据补齐后必须按同一口径重跑。")
@@ -289,6 +428,11 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("")
     a("同一命令跑两次，指标逐位一致。对照 hash 如下：")
     a("")
+    a("**注**：canonical 库的 `stock_daily` 正在后台回填，同一路径两次运行的"
+      "数据版本可能已经不同（本任务观测到 584 → 607 只）。为保证「同输入两次跑」"
+      "可比，下面的 hash 是在**冻结快照**（运行前复制 canonical 库）上取得的；"
+      "对实时库重复运行得到不同 hash 属正常现象，不代表引擎不确定。")
+    a("")
     a("| 运行 | content_hash | 耗时 |")
     a("| --- | --- | --- |")
     if run_hashes:
@@ -297,13 +441,14 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     else:
         a(f"| run1 | `{payload['content_hash']}` | {payload['total_seconds']}s |")
     a("")
-    a("复现命令：")
+    a("复现命令（`snapshot.db` 为运行前复制的 canonical 库）：")
     a("")
     a("```bash")
-    a("python -m engine.report --db <quant.db> --out-json run.json")
-    a("# 跑两次后：python -c \"import json;"
-      "print(json.load(open('run1.json'))['content_hash']=="
-      "json.load(open('run2.json'))['content_hash'])\"")
+    a("cp C:/Users/qiaozhilaoge/orca/quant-data/quant.db snapshot.db")
+    a("python -m engine.report --db snapshot.db --out-json run1.json")
+    a("python -m engine.report --db snapshot.db --out-json run2.json")
+    a("python -m engine.report --db snapshot.db --out-json run1.json \\")
+    a("    --compare run2.json --out-md engine/docs/backtest-report.md")
     a("```")
     a("")
     a("## 5. 防未来函数")
@@ -321,20 +466,14 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("")
     a("| 文件 | 说明 |")
     a("| --- | --- |")
-    a("| `engine/signal_adapter.py` | 新增。`StoreView` 用 `DataStore` 实现 "
-      "`MarketView` 的只读子集；`LimitUpPool` 一次性载入涨停池；"
-      "`SignalBacktestSource` 把 `signals.Signal` 包成 engine 的 `SignalSource`。"
-      "`signals/**` 未改。 |")
-    a("| `engine/cohort.py` | 新增。固定持有期队列回测 + 等权基准 + 窗口切分。 |")
-    a("| `engine/backtest.py` | `rebalance_every` 的 `sessions()` 含两端，"
-      "原判断 `>=` 使持有期少 1 日，改为 `>`；目标集合去重不再只对 "
-      "`StaticSignalSource` 生效。 |")
-    a("| `engine/report.py` | 新增。本报告生成器。 |")
-    a("| `tests/engine/test_signal_adapter.py` | 新增，7 条：适配层与 "
-      "`MarketView` 逐字段一致、未来读取拒绝、信号行用决策日、与直接 `Signal.run` "
-      "输出一致。 |")
-    a("| `tests/engine/test_cohort.py` | 新增，11 条：T+1 成交、持有期、等权、"
-      "基准、可复现、未来数据扰动不变性。 |")
+    a("| `engine/report.py` | `run_suite()` 新增 `aux_db` 参数：从**同一个 db** 读 "
+      "`stock_meta`/`stock_industry`（`signals.auxdata.load_aux`），并把 `Aux` 传给 "
+      "`SignalBacktestSource`；CLI 新增 `--aux-db`；`payload` 记录 `aux` 状态"
+      "（`st_source`/`industry_source`/`degraded`）；新增 ST 剔除对照档。 |")
+    a("| `tests/engine/test_report_aux.py` | 新增：`run_suite` 把 aux 透传到信号源、"
+      "`--aux-db` 覆盖、ST 对照档、`content_hash` 可复现。 |")
+    a("")
+    a("`signals/**`、`contracts/**`、`backend/**`、`web/**`、`data/**` 均未改动。")
     a("")
     return "\n".join(lines)
 
@@ -346,8 +485,11 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, OSError):
             pass
-    p = argparse.ArgumentParser(prog="engine.report", description="T7 信号回测报告")
+    p = argparse.ArgumentParser(prog="engine.report", description="T12 信号回测报告")
     p.add_argument("--db", default=DEFAULT_DB)
+    p.add_argument("--aux-db", default=None,
+                   help="可选：旧库路径，作为 ST/行业的后备来源；不传则只用主库内的 "
+                        "stock_meta/stock_industry")
     p.add_argument("--start", default=START)
     p.add_argument("--end", default=END)
     p.add_argument("--out-json", required=True)
@@ -372,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"identical={same}")
         return 0 if same else 1
 
-    payload = run_suite(args.db, args.start, args.end)
+    payload = run_suite(args.db, args.start, args.end, aux_db=args.aux_db)
     out = Path(args.out_json)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

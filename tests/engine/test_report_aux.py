@@ -1,0 +1,178 @@
+"""T12：report 的 aux 接入、--aux-db 后备、ST 对照档、可复现。"""
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+
+import pytest
+
+from engine import report
+
+SCHEMA = """
+CREATE TABLE stock_daily (
+  code TEXT NOT NULL, trade_date DATE NOT NULL,
+  open REAL, high REAL, low REAL, close REAL, pre_close REAL,
+  volume BIGINT, amount REAL, pct_chg REAL, turnover REAL, adj_factor REAL,
+  is_limit_up BOOLEAN, is_limit_down BOOLEAN, as_of TIMESTAMP NOT NULL,
+  PRIMARY KEY (code, trade_date)
+);
+CREATE TABLE limit_up_pool (
+  code TEXT NOT NULL, trade_date DATE NOT NULL,
+  limit_type TEXT, board_count INTEGER, first_time TEXT, last_time TEXT,
+  as_of TIMESTAMP NOT NULL, PRIMARY KEY (code, trade_date)
+);
+"""
+
+AUX_SCHEMA = """
+CREATE TABLE stock_meta (
+  code TEXT PRIMARY KEY, name TEXT, is_st BOOLEAN, board TEXT,
+  as_of TIMESTAMP NOT NULL
+);
+CREATE TABLE stock_industry (
+  code TEXT PRIMARY KEY, sector_code TEXT, sector_name TEXT,
+  as_of TIMESTAMP NOT NULL
+);
+"""
+
+LEGACY_SCHEMA = """
+CREATE TABLE st_stock_universe (
+  code TEXT PRIMARY KEY, is_st BOOLEAN, as_of TIMESTAMP NOT NULL
+);
+CREATE TABLE st_sector_member (code TEXT, node TEXT);
+CREATE TABLE st_sector_daily (node TEXT, trade_date DATE, kind TEXT);
+"""
+
+ST_CODE = "000001.SZ"
+CODES = (("600000.SH", 10.0), (ST_CODE, 20.0), ("600519.SH", 30.0))
+
+
+def _weekdays(n: int) -> list[str]:
+    out, d = [], dt.date(2023, 7, 3)
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+DATES = _weekdays(330)
+
+
+def _build(path, *, aux: bool = True, legacy: bool = False) -> str:
+    conn = sqlite3.connect(str(path))
+    conn.executescript(SCHEMA)
+    for i, d in enumerate(DATES):
+        for code, base in CODES:
+            prev = base + i * 0.01
+            cur = base + (i + 1) * 0.01
+            conn.execute(
+                "INSERT INTO stock_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (code, d, cur, cur + 0.05, cur - 0.05, cur, prev,
+                 1_000_000, cur * 1_000_000, None, None, 1.0, 0, 0,
+                 f"{d} 15:30:00"),
+            )
+        if i % 5 == 0:
+            for code, _ in CODES:
+                conn.execute(
+                    "INSERT INTO limit_up_pool VALUES (?,?,?,?,?,?,?)",
+                    (code, d, "up", 3, None, None, f"{d} 15:30:00"),
+                )
+    if aux:
+        conn.executescript(AUX_SCHEMA)
+        conn.execute("INSERT INTO stock_meta VALUES (?,?,?,?,?)",
+                     (ST_CODE, "平安银行", 1, "主板", "2026-12-05 18:00:00"))
+        conn.execute("INSERT INTO stock_meta VALUES (?,?,?,?,?)",
+                     ("600000.SH", "浦发银行", 0, "主板", "2026-12-05 18:00:00"))
+        for code, _ in CODES:
+            conn.execute("INSERT INTO stock_industry VALUES (?,?,?,?)",
+                         (code, "hy_bank", "银行", "2026-12-05 18:00:00"))
+    if legacy:
+        conn.executescript(LEGACY_SCHEMA)
+        conn.execute("INSERT INTO st_stock_universe VALUES (?,?,?)",
+                     ("600519.SH", 1, "2026-12-05 18:00:00"))
+        conn.execute("INSERT INTO st_sector_member VALUES (?,?)",
+                     ("600000.SH", "hy_bank"))
+        conn.execute("INSERT INTO st_sector_daily VALUES (?,?,?)",
+                     ("hy_bank", DATES[0], "hy"))
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+@pytest.fixture()
+def main_db(tmp_path):
+    return _build(tmp_path / "main.db")
+
+
+@pytest.fixture()
+def legacy_db(tmp_path):
+    return _build(tmp_path / "legacy.db", aux=False, legacy=True)
+
+
+def test_load_aux_reads_same_db(main_db):
+    aux, st_as_of = report._load_aux(main_db)
+    assert aux.st_source == "stock_meta"
+    assert aux.industry_source == "stock_industry"
+    assert aux.st_codes == {"000001"}
+    assert aux.industry["600000"] == "hy_bank"
+    assert st_as_of == "2026-12-05 18:00:00"
+
+
+def test_load_aux_uses_aux_db_as_fallback(tmp_path):
+    plain = _build(tmp_path / "plain.db", aux=False)
+    legacy = _build(tmp_path / "legacy2.db", aux=False, legacy=True)
+    aux, _ = report._load_aux(plain, legacy)
+    assert aux.st_source.startswith("aux:")
+    assert aux.st_source.endswith("st_stock_universe")
+    assert aux.st_codes == {"600519"}
+    assert aux.industry_source.endswith("sector_member/hy")
+
+
+def test_run_suite_passes_aux_to_signal_source(main_db, monkeypatch):
+    captured = []
+    orig = report.SignalBacktestSource
+
+    class Recorder(orig):
+        def __init__(self, *args, **kwargs):
+            captured.append(kwargs.get("aux"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(report, "SignalBacktestSource", Recorder)
+    payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+
+    assert captured and all(a is not None for a in captured)
+    assert all(a.st_source == "stock_meta" for a in captured)
+    assert all("000001" in a.st_codes for a in captured)
+    assert all(a.industry_source == "stock_industry" for a in captured)
+
+    assert payload["aux"]["st_source"] == "stock_meta"
+    assert payload["aux"]["industry_source"] == "stock_industry"
+    assert payload["aux"]["degraded"] is False
+    assert payload["aux"]["aux_db"] is None
+
+
+def test_run_suite_records_st_control(main_db):
+    payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    assert len(payload["st_control"]) == 2
+    for row in payload["st_control"]:
+        assert row["params"]["exclude_st"] is False
+        assert row["holding_days"] == 5
+        assert "exclude_st" not in row["param_label"]
+
+
+def test_content_hash_reproducible(main_db):
+    a = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    b = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    assert a["content_hash"] == b["content_hash"]
+    assert [r["fingerprint"] for r in a["results"]] == [
+        r["fingerprint"] for r in b["results"]]
+
+
+def test_render_markdown_states_lookahead_and_sample(main_db):
+    payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    md = report.render_markdown(payload)
+    assert "ST 快照前视偏差" in md
+    assert "样本仍在增长" in md
+    assert "stock_meta" in md and "stock_industry" in md
+    assert "degraded" in md
+    assert "历史版本（T7" in md
