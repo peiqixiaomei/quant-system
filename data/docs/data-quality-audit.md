@@ -115,7 +115,7 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 
 **结论行原文**：
 
-> 存在 3 个 ERROR，不建议直接用于回测；当前 stock_daily 覆盖 1309/5327（24.6%）；池表不受本次回填影响：limit_up_pool 4953/5327（93.0%）、fund_flow 5229/5327（98.2%）、lhb_seat 661/5327（12.4%）。
+> 存在 3 个 ERROR，不建议直接用于回测；当前 stock_daily 覆盖 1340/5327（25.2%）；池表不受本次回填影响：limit_up_pool 4953/5327（93.0%）、fund_flow 5229/5327（98.2%）、lhb_seat 661/5327（12.4%）。
 
 **ERROR 明细（这正是巡检该起的作用——ERROR 0 只代表检查项没覆盖到那层）**：
 
@@ -124,6 +124,11 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 | `pre_close_chain/pre_close_adj_boundary_off_by_one` | 3 | 000981.SZ 2022-02-25、002546.SZ 2022-03-31、002759.SZ 2022-03-29 |
 | `pre_close_chain/chain_pct_mismatch` | 4 | 上述 3 行 + 002087.SZ 2024-06-14（缺 06-13 致链式 −5.88% 而 pct_chg 0） |
 | `source_row_fidelity/source_row_missing` | 1 | 002087.SZ 2024-06-13（旧库 close 0.16，canonical 整行缺失） |
+
+> **计数口径**：ERROR 的 `impact` 按 finding 分别计数，**跨 finding 可能有重叠行**
+> ——当前 `off_by_one` 3 行与 `chain_pct_mismatch` 4 行重叠 3 行（同一批断链行同时
+> 触发链式矛盾）。去重后的独立问题行数是 3 + 4 − 3 + 1（`source_row_missing`）= **5 行**，
+> 不是各行相加的 8 行。
 
 **3 行断链的共同根因**：全部满足 `pre_close == prev_close × adj_now / adj_next`，
 且都是「次日 adj_factor 发生变化」的那一天——除权边界上 pre_close 派生用了**次日**
@@ -137,10 +142,10 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 
 修复点在**回填的 pre_close 派生逻辑**，不是价格本身。
 
-**pre_close_chain 指标**：检查 1,858,649 行；除权边界差一位 3、其余断链 0、链式矛盾 4、
-prev_adj NULL 不可判定 4、adj 切换日换算成立 5,284、长停牌 gap>10 天 0。
-**source_row_fidelity 指标**：canonical 1,858,463 行 / 1309 只；旧库 1,054,175 行；
-源有而 canonical 无 1 行；canonical 有而旧库无 804,289 行（2020-2021 旧数据段，INFO）。
+**pre_close_chain 指标**：检查 1,904,771 行；除权边界差一位 3、其余断链 0、链式矛盾 4、
+prev_adj NULL 不可判定 4、adj 切换日换算成立 5,446、长停牌 gap>10 天 0。
+**source_row_fidelity 指标**：canonical 1,904,630 行 / 1340 只；旧库 1,079,545 行；
+源有而 canonical 无 1 行；canonical 有而旧库无 825,086 行（2020-2021 旧数据段，INFO）。
 
 ## 9. 历史结果（2026-12-05 23:55，回填进行中）
 
