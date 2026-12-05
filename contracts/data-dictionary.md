@@ -1,4 +1,4 @@
-# 数据字典 v0.1（B1 维护，全仓消费）
+# 数据字典 v0.2（B1 维护，全仓消费）
 
 > 约定：日期统一 `trade_date`（YYYY-MM-DD）；金额单位「元」；量单位「股/手」注明；缺失显示「—」不补 0；每表必须有 `as_of`（数据可得时点）用于防未来函数。
 
@@ -29,6 +29,25 @@
 
 ### limit_up_pool（涨停/连板）
 字段：code, trade_date, limit_type, board_count(连板数), first_time, last_time, as_of。
+
+### stock_meta（证券主数据 · v0.2 新增）
+| 字段 | 类型 | 说明 | 备注 |
+| --- | --- | --- | --- |
+| code | TEXT | 股票代码（含市场后缀 sh/sz/bj） | 主键 |
+| name | TEXT | 证券简称 | 用于 ST 复核 |
+| is_st | BOOLEAN | 是否 ST/*ST | 见 G11：当前为**时点快照**，非历史序列 |
+| board | TEXT | 板块（main/gem/star/bj） | 涨跌停阈值按板别 |
+| as_of | TIMESTAMP | 数据可得时点 | 防未来函数 |
+
+### stock_industry（行业映射 · v0.2 新增）
+| 字段 | 类型 | 说明 | 备注 |
+| --- | --- | --- | --- |
+| code | TEXT | 股票代码 | 主键 |
+| sector_code | TEXT | 行业代码（同花顺一级，如 ths-hy-881101） | 与 `sector_daily.sector_code` 同域 |
+| sector_name | TEXT | 行业名称 | |
+| as_of | TIMESTAMP | 数据可得时点 | 见 G12：当前为快照 |
+
+用途：`signals` 的 `exclude_st`（读 `stock_meta.is_st`）与 `longtou_shouyin` 的 `scope=sector`（读 `stock_industry` 做同行业比较）。两表缺一即降级，见 `signals/auxdata.py`。
 
 ## 财务（Tushare/AkShare）
 stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_of（用 announce_date 而非 report_date 防未来）。**必须按公告日可用。**
@@ -63,3 +82,12 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G8 | `stock_fina` 在本文档有定义，`db-schema.sql` 无该表 | 采集器可产出，落地器抛 `ContractTableMissing` 拒绝私建 | 财务数据 M1 不落地；M2 补表时一并升版本 |
 | G9 | `lhb_seat` 无主键 | 按 (code, trade_date) 整日整股替换保证幂等 | 同一股票同日多席位无法去重到行级 |
 | G10 | `is_limit_up/down`（收盘=理论涨跌停价）与 `limit_up_pool`（东财池）口径不同，后者不含 ST | 两套各自独立，不互相覆盖 | 2026-12-04 实测 `is_limit_down`=70 vs 池 57，差额 13 只中 8 只为 ST；两者不可混用 |
+| G11 | `stock_meta.is_st` 只有**当前快照**（旧库 `st_stock_universe`，5327 只中 240 只 ST），无历史 ST 起止日期 | 按快照落地，`as_of` 记为落地时点 | **回测存在前视风险**：用今日 ST 标记判定历史日是否 ST。回测必须显式声明，或 `exclude_st=false` 并说明 |
+| G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
+
+## 版本变更
+
+### v0.2（2026-12-05）
+- 新增 `stock_meta`（含 `is_st`）与 `stock_industry` 两表，修复 v0.1 下 `exclude_st` 与 `scope=sector` 双双失效的问题。
+- 新增缺口 G11（ST 无历史）、G12（行业快照覆盖 94.3%）。
+- 其余字段与口径不变，向后兼容：v0.1 的消费方无需改动，只是多了两张可选的表。

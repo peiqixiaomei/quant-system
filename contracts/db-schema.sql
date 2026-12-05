@@ -1,4 +1,4 @@
--- DB schema v0.1 骨架（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
+-- DB schema v0.2 骨架（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
 -- 约定：所有时间用 DATE/TIMESTAMP；as_of 用于防未来函数。
 
 -- ===== 行情库 market =====
@@ -47,6 +47,23 @@ CREATE TABLE IF NOT EXISTS limit_up_pool (
   as_of TIMESTAMP NOT NULL,
   PRIMARY KEY (code, trade_date)
 );
+
+-- ===== 主数据（v0.2 新增）=====
+CREATE TABLE IF NOT EXISTS stock_meta (
+  code     TEXT PRIMARY KEY,
+  name     TEXT,
+  is_st    BOOLEAN,
+  board    TEXT,
+  as_of    TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stock_industry (
+  code        TEXT PRIMARY KEY,
+  sector_code TEXT NOT NULL,
+  sector_name TEXT,
+  as_of       TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_industry_sector ON stock_industry(sector_code);
 
 -- ===== 业务库 business =====
 CREATE TABLE IF NOT EXISTS signal_def (

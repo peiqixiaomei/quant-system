@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.1.0
+  version: 0.2.0
   description: 量化系统对外 API 骨架（B5 维护）。研究信号一律标注不可执行。
 servers:
   - url: http://127.0.0.1:8000
