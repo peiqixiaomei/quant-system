@@ -5,7 +5,6 @@ import pytest
 
 from paper.ledger import LedgerError
 from paper.verify import verify_account
-from tests.paper.conftest import make_bar
 
 CODE = "600000.SH"
 

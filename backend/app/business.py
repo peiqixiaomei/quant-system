@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from paper.ledger import Ledger, LedgerError  # noqa: E402
+from paper.ledger import Ledger  # noqa: E402
 from paper.store import connect  # noqa: E402
 
 
