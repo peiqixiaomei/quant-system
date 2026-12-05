@@ -14,6 +14,7 @@ const { theme, toggle } = useTheme()
         <RouterLink to="/market">行情</RouterLink>
         <RouterLink to="/signals">信号</RouterLink>
         <RouterLink to="/paper">模拟盘</RouterLink>
+        <RouterLink to="/alerts">预警</RouterLink>
       </nav>
       <span class="research-tag">研究参考 · 不可执行 · 未回测</span>
       <button

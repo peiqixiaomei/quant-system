@@ -4,6 +4,7 @@
  * 错误响应体（FastAPI detail）会尽量提取为可读文案，页面原样展示，不吞。
  */
 import type {
+  AlertListResponse,
   BreadthResponse,
   DailyResponse,
   HealthResponse,
@@ -11,6 +12,16 @@ import type {
   Signal,
   SignalRunResponse,
 } from './types'
+
+/** /alerts 查询参数（契约 query params，全部可选）。 */
+export interface AlertQuery {
+  date?: string
+  start?: string
+  end?: string
+  rule_id?: string
+  symbol?: string
+  limit?: number
+}
 
 const BASE = '/api'
 const TIMEOUT_MS = 20_000
@@ -111,6 +122,21 @@ export const api = {
       method: 'POST',
       body: { date: body.date, params: body.params ?? {} },
     }),
+
+  /**
+   * GET /alerts —— 收盘后批量预警结果。
+   * 契约参数：date / start / end / rule_id / symbol / limit；空值不发送。
+   */
+  alerts: (params: AlertQuery = {}) => {
+    const q: Record<string, string> = {}
+    if (params.date) q.date = params.date
+    if (params.start) q.start = params.start
+    if (params.end) q.end = params.end
+    if (params.rule_id) q.rule_id = params.rule_id
+    if (params.symbol) q.symbol = params.symbol
+    if (params.limit !== undefined) q.limit = String(params.limit)
+    return request<AlertListResponse>('/alerts', { params: q })
+  },
 
   /** GET /paper/accounts/{id}/orders */
   paperOrders: (accountId: string) =>
