@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { BUCKET_ORDER, type BreadthResponse, type HealthResponse, type Signal } from '../api/types'
 import { useAsync } from '../composables/useAsync'
 import StateBlock from '../components/StateBlock.vue'
+import SignalBadge from '../components/SignalBadge.vue'
 
 // 默认展示上一自然日（收盘后批量口径）；无数据时由空态提示改选交易日。
 const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
@@ -11,7 +12,8 @@ const date = ref(yesterday)
 
 const health = useAsync<HealthResponse>(() => api.health())
 const breadth = useAsync<BreadthResponse>(() => api.breadth(date.value))
-// /signals 尚未在 backend 实现（契约已冻结）。失败时显式展示「接口未就绪」，不伪造数据。
+// GET /signals 返回的是注册表里的信号「定义」清单，不是某日命中结果；
+// 今日命中需 POST /signals/{id}/run，属另一功能，本面板不做。
 const signals = useAsync<Signal[]>(() => api.signals())
 
 onMounted(() => {
@@ -42,6 +44,11 @@ function barClass(name: string) {
 }
 
 const healthOk = computed(() => health.data.value?.status === 'ok')
+
+const signalDefs = computed<Signal[]>(() => signals.data.value ?? [])
+const allDraft = computed(
+  () => signalDefs.value.length > 0 && signalDefs.value.every((s) => s.status === 'draft'),
+)
 </script>
 
 <template>
@@ -67,17 +74,27 @@ const healthOk = computed(() => health.data.value?.status === 'ok')
         </StateBlock>
       </section>
 
-      <!-- 今日信号数 -->
+      <!-- 已注册信号（定义清单，非今日命中） -->
       <section class="panel">
-        <h2>今日信号数 /signals</h2>
+        <h2>已注册信号 /signals</h2>
         <StateBlock
           :status="signals.status.value"
           :error="signals.error.value"
-          :empty="signals.status.value === 'success' && (signals.data.value?.length ?? 0) === 0"
-          :empty-text="signals.notFound.value ? '信号接口尚未就绪（/signals 404）' : '今日无信号'"
+          :empty="signals.status.value === 'success' && signalDefs.length === 0"
+          :empty-text="signals.notFound.value ? '信号接口尚未就绪（/signals 404）' : '注册表暂无信号定义'"
         >
-          <div class="stat">{{ signals.data.value?.length ?? 0 }}<span class="stat-unit">条</span></div>
-          <div class="muted">仅统计后端返回条目，均为研究参考</div>
+          <div class="stat">
+            {{ signalDefs.length }}<span class="stat-unit">个信号定义</span>
+            <span v-if="allDraft" class="muted"> · 均为 draft</span>
+          </div>
+          <ul class="signal-defs">
+            <li v-for="s in signalDefs" :key="s.id">
+              <strong>{{ s.name }}</strong>
+              <SignalBadge :status="s.status" />
+              <span class="muted">{{ s.id }}</span>
+            </li>
+          </ul>
+          <div class="muted">本面板展示信号定义，非今日命中结果。</div>
         </StateBlock>
       </section>
     </div>
