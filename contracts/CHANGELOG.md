@@ -15,8 +15,8 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
   统一 FIFO 成本口径，`realized_pnl + unrealized_pnl == total_assets - initial_cash`
   由构造保证，不再用残差反推；`positions[].cost_basis` 为 FIFO 剩余总成本。
 - 版本号说明：0.7.0 已由 #24 组合风控实际发布到 master，同一版本号不能再装第二批
-  paths；按「不重排历史、只往前递增」接续为 **0.8.0**。v0.5 的 paths 在 rebase 时
-  并入，随 v0.8 发布。
+  paths；按「不重排历史、只往前递增」接续为 **0.8.0**（接续 0.7）。v0.5 的 paths
+  在 rebase 时并入，随 v0.8 发布。
 
 ## v0.7（2026-12-06，组合风控接入）
 
