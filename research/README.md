@@ -26,6 +26,22 @@ python -m research.run --snapshot /tmp/snapshot-20261206.db
 
 产物：`docs/factor-report-<日期>.md` + `.json`。
 
+## 全量重跑与并排对比
+
+回填完成后，一条命令从活库导出新快照、跑出报告，并把新结果与上一份报告并排打出来：
+
+```bash
+python -m research.rerun \
+  --src ~/orca/quant-data/quant.db \
+  --baseline research/docs/factor-report-20261205-partial928.json
+```
+
+并排表每个因子一行：基线/新的 IC、ICIR、单调性、多空毛收益，以及「符号是否一致」「单调性是否仍 ≥ 0.4」。
+
+这张表只回答「样本扩充后结论是否稳定」，不回答「因子是否有效」：两个快照的股票池不同，IC 不可直接做统计比较。符号翻转或单调性跌破门槛，应如实记为不稳健，不要回头调窗口或分组把它救回来。
+
+`--baseline` 可以是任意一份历史 json 报告；`--snapshot` 与 `--out` 可显式指定，默认写到临时目录与 `docs/factor-report-<日期>-full.md`。
+
 ## 防未来函数
 
 `research/data.py` 的 `MarketData` 按 `as_of` 切片，请求晚于 `as_of` 的日期直接抛 `LookaheadError`，不静默过滤。这一条是框架的硬约束，不要为了跑通数据而放宽它。
