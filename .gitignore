@@ -2,6 +2,9 @@
 data/quant.db
 data/quant.db-wal
 data/quant.db-shm
+*.db
+*.db-wal
+*.db-shm
 data/*.duckdb
 data/*.duckdb.wal
 *.sqlite
