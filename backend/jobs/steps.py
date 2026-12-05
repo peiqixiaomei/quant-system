@@ -1,7 +1,8 @@
 """收盘后三步：信号 → 预警 → 报告（复用现有实现，不重写业务逻辑）。
 
 - 信号：``backend.app.signals_api.run_signal``，与 ``POST /signals/{id}/run`` 同源。
-  只计算不落库，因此天然幂等；命中摘要写入 ``batch_run.detail_json``。
+  只计算不落库，因此天然幂等；命中摘要写入 ``batch_run.detail_json``，并通过
+  ``StepContext.signal_runs`` 传给报告步复用（同一次批量不重复算两遍信号）。
 - 预警：``alerts.runner`` 的 ``run`` 子命令，落 ``alert`` 表（主键去重、upsert）。
   当日已有预警（例如 close-pipeline 15:30 已跑过）时安全跳过，不重复写。
 - 报告：``alerts.report_runner.build_and_store``，``report`` 表主键
@@ -32,6 +33,8 @@ class StepContext:
     reports_db: Path
     aux_db: Path | None
     force: bool = False
+    # 信号步的计算结果，供报告步复用；为空时报告步自行按注册表现算。
+    signal_runs: list[dict[str, Any]] | None = None
 
 
 def _alert_rows(trade_date: str, alerts_db: Path) -> int:
@@ -60,6 +63,7 @@ def step_signal(ctx: StepContext) -> dict[str, Any]:
     from backend.app import signals_api
 
     summaries: list[dict[str, Any]] = []
+    runs: list[dict[str, Any]] = []
     for item in signals_api.list_signals():
         signal_id = item["id"]
         run = signals_api.run_signal(
@@ -68,13 +72,20 @@ def step_signal(ctx: StepContext) -> dict[str, Any]:
             db_path=ctx.canonical_db,
             aux_db=ctx.aux_db,
         )
-        summaries.append(
-            {
-                "signal_id": signal_id,
-                "status": run.get("status"),
-                "count": int(run.get("count") or 0),
-            }
-        )
+        summary = {
+            "signal_id": signal_id,
+            "status": run.get("status"),
+            "count": int(run.get("count") or 0),
+        }
+        summaries.append(summary)
+        runs.append({
+            "signal_id": signal_id,
+            "status": run.get("status"),
+            "codes": [hit.get("code") for hit in run.get("results") or []],
+            "count": summary["count"],
+            "error": None,
+        })
+    ctx.signal_runs = runs
     return {
         "signals": summaries,
         "total_hits": sum(s["count"] for s in summaries),
@@ -113,17 +124,21 @@ def step_alert(ctx: StepContext) -> dict[str, Any]:
 def step_report(ctx: StepContext) -> dict[str, Any]:
     from alerts.reports import build_and_store
 
+    signal_runs = ctx.signal_runs
     stored = build_and_store(
         ctx.trade_date,
         ctx.canonical_db,
         report_type=DEFAULT_REPORT_TYPE,
         alerts_db=ctx.alerts_db,
         out_db=ctx.reports_db,
+        include_signals=signal_runs is None,
+        signal_runs=signal_runs,
     )
     return {
         "report_type": stored["report_type"],
         "generated_at": stored["generated_at"],
         "has_data": bool(stored["content"].get("has_data")),
+        "signals_reused": signal_runs is not None,
     }
 
 

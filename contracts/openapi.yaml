@@ -38,6 +38,8 @@ info:
       开关：环境变量 `QUANT_AUTH_TOKENS`（`role:token` 逗号列表或 JSON）或
       `QUANT_AUTH_ADMIN_TOKEN` / `QUANT_AUTH_VIEWER_TOKEN`。token 不写日志、不回显。
     - 版本号接续：0.8.0 已由 #17 发布，本版只往前递增为 0.9.0，历史 paths 不重排。
+    - `/health` 是未认证探针（`security: []`），供 deploy 的 watchdog / status / start
+      直接调用；认证开启时其余路由仍按上面的规则校验。
 servers:
   - url: http://127.0.0.1:8000
 
@@ -48,6 +50,11 @@ paths:
   /health:
     get:
       summary: 健康检查
+      description: |
+        未认证探针：无论认证是否开启都不校验 token，供 deploy/watchdog.ps1、
+        deploy/status.ps1、deploy/start.ps1 直接调用。此处的 `security: []`
+        覆盖全局 `security`。
+      security: []
       responses:
         '200':
           description: ok

@@ -183,6 +183,9 @@ python -m backend.jobs.run_daily --trade-date 2026-12-04 --force
 - 报告：`alerts.report_runner.build_and_store`（`report` 表主键
   `(trade_date, report_type)`，同日重跑覆盖同一行）。
 
+同一次批量里，报告步复用信号步已算出的结果（`StepContext.signal_runs`），
+不会把信号重复计算两遍；单独调用 `alerts.report_runner` 时仍按注册表独立重算。
+
 幂等与重试落在业务库 `batch_run`（`UNIQUE(trade_date, kind)`）：
 
 - 同一 `trade_date` 连跑两次，第二步全部 `skipped`，预警/报告行数不变；

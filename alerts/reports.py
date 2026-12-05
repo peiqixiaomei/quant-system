@@ -206,6 +206,7 @@ def build_and_store(
     replay_start: str | None = None,
     include_signals: bool = True,
     include_replay: bool = True,
+    signal_runs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """构建一份报告并落库（幂等）。返回落库行（含 content/markdown/generated_at）。"""
     if report_type not in REPORT_TYPES:
@@ -215,7 +216,10 @@ def build_and_store(
         os.environ.get("QUANT_ALERTS_DB") or DEFAULT_ALERTS_DB
     )
     day = load_alert_day(alerts_path, trade_date)
-    signals = load_signal_runs(db_path, trade_date) if include_signals else None
+    if signal_runs is not None:
+        signals = signal_runs
+    else:
+        signals = load_signal_runs(db_path, trade_date) if include_signals else None
 
     if report_type == "daily_review":
         content = build_report(

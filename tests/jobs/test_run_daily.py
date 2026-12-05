@@ -54,6 +54,24 @@ def test_existing_alerts_are_skipped_without_duplicate_rows(env_dirs):
     assert table_count(env_dirs["alerts"], "alert", "trade_date=?", (date,)) == before
 
 
+def test_report_reuses_batch_signal_runs(env_dirs, monkeypatch):
+    """报告步复用同一次批量算出的信号，不重复计算。"""
+    from alerts import reports
+
+    calls: list[bool] = []
+    real = reports.load_signal_runs
+
+    def spy(*args, **kwargs):
+        calls.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(reports, "load_signal_runs", spy)
+    outcomes = run_daily.run_batch(env_dirs["trade_date"], ctx=_ctx(env_dirs))
+    assert [o.status for o in outcomes] == ["success", "success", "success"]
+    assert calls == []
+    assert outcomes[2].detail["signals_reused"] is True
+
+
 def test_failed_step_records_attempt_and_retry_only_reruns_failed(env_dirs):
     date = env_dirs["trade_date"]
 

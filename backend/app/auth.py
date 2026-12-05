@@ -13,6 +13,9 @@
 - 其余方法一律视为写：只有 admin 可；viewer 返回 **403**；
 - 未带 token 或 token 无效返回 **401**，错误体不包含任何 token 片段。
 
+``/health`` 是未认证探针：部署链路里的 watchdog / status / start 都直接调它且
+不带 token，因此无论认证是否开启都放行；其余路径一律按上面的规则判定。
+
 认证关闭时依赖直接放行，行为与引入 RBAC 前完全一致。
 token 只在请求头里比较，不写日志、不回显。
 """
@@ -27,6 +30,7 @@ from fastapi import HTTPException, Request
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ROLES = ("admin", "viewer")
+PUBLIC_PATHS = frozenset({"/health"})
 
 
 def _parse_tokens(raw: str) -> dict[str, str]:
@@ -92,6 +96,8 @@ def _unauthorized() -> HTTPException:
 
 def require_auth(request: Request) -> None:
     """FastAPI 全局依赖：认证关闭直接放行；开启后按方法与角色判定。"""
+    if request.url.path in PUBLIC_PATHS:
+        return
     tokens = token_roles()
     if not tokens:
         return
@@ -107,6 +113,7 @@ def require_auth(request: Request) -> None:
 
 
 __all__ = [
+    "PUBLIC_PATHS",
     "READ_METHODS",
     "ROLES",
     "auth_enabled",

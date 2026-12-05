@@ -66,13 +66,20 @@ def test_admin_writes_allowed(client, auth_env, source_db):
 
 
 def test_missing_or_bad_token_is_401(client, auth_env):
-    assert client.get("/health").status_code == 401
-    assert client.get("/health", headers={"Authorization": "Bearer nope"}).status_code == 401
-    assert client.get("/health", headers={"Authorization": "Basic abc"}).status_code == 401
+    assert client.get("/signals").status_code == 401
+    assert client.get("/signals", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/signals", headers={"Authorization": "Basic abc"}).status_code == 401
+
+
+def test_health_is_public_probe_with_auth_enabled(client, auth_env):
+    assert client.get("/health").status_code == 200
+    assert client.get("/health", headers=auth_env["viewer"]).status_code == 200
+    assert client.get("/health", headers={"Authorization": "Bearer nope"}).status_code == 200
+    assert client.get("/risk/config").status_code == 401
 
 
 def test_401_does_not_echo_valid_token(client, auth_env):
-    r = client.get("/health", headers={"Authorization": f"Bearer {ADMIN}x"})
+    r = client.get("/signals", headers={"Authorization": f"Bearer {ADMIN}x"})
     assert r.status_code == 401
     assert ADMIN not in r.text
     assert VIEWER not in r.text

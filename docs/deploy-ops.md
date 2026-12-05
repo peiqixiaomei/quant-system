@@ -252,7 +252,8 @@ python -m backend.jobs.run_daily --trade-date <当日>
 .\deploy\install-schedule.ps1 -Action install -DryRun
 ```
 
-`-NoSchedule` 只装备份任务（不装采集与批量），与 `start.ps1 -NoSchedule` 的语义一致。
+`-NoSchedule` 只跳过新增的 `QuantSystem-DailyBatch`：采集任务 `QuantSystem-ClosePipeline`
+与 `QuantSystem-Backup` 照旧安装，与既有开关语义一致。
 
 演练时不要真实抓数：用 `-DryRun` 只打印命令并执行 `--help`：
 

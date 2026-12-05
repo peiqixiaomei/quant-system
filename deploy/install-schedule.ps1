@@ -129,12 +129,12 @@ $actions = @()
 $triggers = @()
 $names = @()
 
-if (-not $BackupOnly -and -not $NoSchedule) {
+if (-not $BackupOnly) {
     $actions += New-TaskAction -Script $closeScript -Arguments $closeArgs
     $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $timeValue
     $names += $closeTask
 }
-if (-not $NoSchedule) {
+if (-not $NoSchedule -and -not $BackupOnly) {
     $actions += New-TaskAction -Script $batchScript -Arguments $batchArgs
     $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $batchTimeValue
     $names += $batchTask
@@ -161,7 +161,7 @@ try {
     exit 1
 }
 if ($NoSchedule) {
-    Write-Host "collection tasks skipped (-NoSchedule); backup daily at $backupTime"
+    Write-Host "daily batch task skipped (-NoSchedule); close task weekdays at $Time; backup daily at $backupTime"
 } elseif ($BackupOnly) {
     Write-Host "backup only; backup daily at $backupTime"
 } else {
