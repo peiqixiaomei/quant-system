@@ -34,6 +34,10 @@ BACKEND = "sqlite"      # duckdb | sqlite，init 后确定
 DB_PATH = str(TARGET)
 SOURCE = "seed"         # db | seed，init 后确定
 
+# init() 是否跑过。TestClient 不进 with 时 lifespan 不触发，此时取数需自行补 init。
+_initialized = False
+_init_lock = threading.Lock()
+
 # code, trade_date, open, high, low, close, pre_close, volume, amount,
 # pct_chg, turnover, adj_factor, is_limit_up, is_limit_down, as_of
 SEED_ROWS = [
@@ -74,8 +78,40 @@ def _duckdb_available() -> bool:
         return False
 
 
+def _is_duckdb_file(path: str | Path) -> bool:
+    """按文件头判定 DuckDB 库（前 8 字节为 'DUCK' magic）。
+
+    不只看 BACKEND 全局变量：未 init 时 BACKEND 停在 "sqlite"，但 DB_PATH 可能
+    指向已有的 DuckDB 文件，sqlite3 打开会报 "file is not a database"。
+    """
+    p = Path(path)
+    try:
+        if not p.is_file():
+            return False
+        with p.open("rb") as f:
+            head = f.read(8)
+        return head[:4] == b"DUCK"
+    except OSError:
+        return False
+
+
 def _open():
-    if BACKEND == "duckdb":
+    # 文件头优先：DB_PATH 已是 DuckDB 文件时必须用 duckdb 打开，否则 sqlite3 会报
+    # "file is not a database"（未 init 时 BACKEND 仍停在默认 "sqlite"）。
+    path = Path(DB_PATH)
+    if _is_duckdb_file(path):
+        backend = "duckdb"
+    elif BACKEND == "duckdb":
+        backend = "duckdb"
+    elif (
+        not path.is_file()
+        and _duckdb_available()
+        and str(path) != str(SOURCE_SQLITE)
+    ):
+        backend = "duckdb"
+    else:
+        backend = "sqlite"
+    if backend == "duckdb":
         import duckdb
         return duckdb.connect(DB_PATH)
     c = sqlite3.connect(DB_PATH)
@@ -83,9 +119,17 @@ def _open():
     return c
 
 
+def ensure_init() -> None:
+    """幂等：未跑过 init 时补跑，供未走 lifespan 的调用方（如裸 TestClient）使用。"""
+    if not _initialized:
+        init()
+
+
 def get_conn():
     c = getattr(_local, "conn", None)
     if c is None:
+        if not _initialized:
+            init()  # 未 init 时补跑，避免 BACKEND/DB_PATH 不一致
         c = _open()
         _local.conn = c
     return c
@@ -111,62 +155,125 @@ def _seed(conn):
         conn.commit()
 
 
+# 同步口径：stock_daily 每次启动增量补（ON CONFLICT DO NOTHING，源库仍在回填）；
+# 其余四表仅当目标表为空时整表灌入（lhb_seat 无主键，不能 ON CONFLICT）。
+_SYNC_TABLES: list[tuple[str, str, bool]] = [
+    (
+        "stock_daily",
+        "INSERT INTO stock_daily SELECT code, CAST(trade_date AS DATE), open, high, low,"
+        " close, pre_close, volume, amount, pct_chg, turnover, adj_factor,"
+        " (is_limit_up <> 0), (is_limit_down <> 0), CAST(as_of AS TIMESTAMP)"
+        " FROM src.stock_daily ON CONFLICT DO NOTHING",
+        True,
+    ),
+    (
+        "limit_up_pool",
+        "INSERT INTO limit_up_pool SELECT code, CAST(trade_date AS DATE), limit_type,"
+        " board_count, first_time, last_time, CAST(as_of AS TIMESTAMP)"
+        " FROM src.limit_up_pool ON CONFLICT DO NOTHING",
+        False,
+    ),
+    (
+        "fund_flow",
+        "INSERT INTO fund_flow SELECT code, CAST(trade_date AS DATE), main_net_inflow,"
+        " super_large, large, medium, small, CAST(as_of AS TIMESTAMP)"
+        " FROM src.fund_flow ON CONFLICT DO NOTHING",
+        False,
+    ),
+    (
+        "sector_daily",
+        "INSERT INTO sector_daily SELECT sector_code, sector_name,"
+        " CAST(trade_date AS DATE), pct_chg, amount, rank, up_count, down_count,"
+        " CAST(as_of AS TIMESTAMP) FROM src.sector_daily ON CONFLICT DO NOTHING",
+        False,
+    ),
+    (
+        "lhb_seat",
+        "INSERT INTO lhb_seat SELECT code, CAST(trade_date AS DATE), seat_name, side,"
+        " buy_amount, sell_amount, CAST(as_of AS TIMESTAMP) FROM src.lhb_seat",
+        False,
+    ),
+]
+
+
+def _count(conn, table: str) -> int:
+    try:
+        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    except Exception:
+        return -1
+
+
 def _sync_from_sqlite(conn) -> bool:
-    """DuckDB 目标：attach 源 SQLite 并同步 stock_daily。返回是否成功且有数据。"""
+    """DuckDB 目标：attach 源 SQLite，按表同步。返回 attach 是否成功。
+
+    单表失败只告警、不影响其它表与启动；源库缺失/损坏时返回 False。
+    """
     if not SOURCE_SQLITE.exists():
         return False
     try:
         conn.execute("INSTALL sqlite")
         conn.execute("LOAD sqlite")
         conn.execute(f"ATTACH '{SOURCE_SQLITE.as_posix()}' AS src (TYPE sqlite, READ_ONLY)")
-        conn.execute(
-            "INSERT INTO stock_daily SELECT code, CAST(trade_date AS DATE), open, high, low,"
-            " close, pre_close, volume, amount, pct_chg, turnover, adj_factor,"
-            " (is_limit_up <> 0), (is_limit_down <> 0), CAST(as_of AS TIMESTAMP)"
-            " FROM src.stock_daily ON CONFLICT DO NOTHING"
-        )
-        conn.execute("DETACH src")
-        return True
     except Exception as e:  # 源库损坏/扩展不可用 -> 走种子
-        log.warning("同步源库失败，回退种子: %s", e)
+        log.warning("attach 源库失败，回退种子: %s", e)
         return False
+    try:
+        for table, sql, incremental in _SYNC_TABLES:
+            try:
+                if incremental or _count(conn, table) == 0:
+                    conn.execute(sql)
+            except Exception as e:  # 源库缺表/字段不一致：跳过该表
+                log.warning("同步 %s 失败: %s", table, e)
+        return True
+    finally:
+        try:
+            conn.execute("DETACH src")
+        except Exception:
+            pass
 
 
 def init() -> None:
-    global BACKEND, DB_PATH, SOURCE
+    global BACKEND, DB_PATH, SOURCE, _initialized
 
-    TARGET.parent.mkdir(parents=True, exist_ok=True)
-    if _duckdb_available():
-        BACKEND = "duckdb"
-        DB_PATH = str(TARGET)
-    else:
-        BACKEND = "sqlite"
-        DB_PATH = str(SOURCE_SQLITE)
-        log.warning("DuckDB 不可用，回退 SQLite: %s", DB_PATH)
-
-    conn = _open()
-    try:
-        _exec_init(conn)
-        count = conn.execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0]
-        synced = False
-        if BACKEND == "duckdb" and count == 0:
-            synced = _sync_from_sqlite(conn)
-            count = conn.execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0]
-        if count == 0:
-            _seed(conn)
-            SOURCE = "seed"
+    with _init_lock:
+        if _initialized:
+            return
+        TARGET.parent.mkdir(parents=True, exist_ok=True)
+        if _duckdb_available():
+            BACKEND = "duckdb"
+            DB_PATH = str(TARGET)
         else:
-            SOURCE = "db" if (synced or BACKEND == "sqlite") else "seed"
-    finally:
-        conn.close()
+            BACKEND = "sqlite"
+            DB_PATH = str(SOURCE_SQLITE)
+            log.warning("DuckDB 不可用，回退 SQLite: %s", DB_PATH)
 
-    log.info("backend=%s db=%s source=%s", BACKEND, DB_PATH, SOURCE)
+        conn = _open()
+        try:
+            _exec_init(conn)
+            count = conn.execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0]
+            synced = False
+            if BACKEND == "duckdb":
+                # 总是尝试同步：stock_daily 增量补（源库仍在回填），四张辅表空时整表灌入。
+                synced = _sync_from_sqlite(conn)
+                count = conn.execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0]
+            if count == 0:
+                _seed(conn)
+                SOURCE = "seed"
+            else:
+                SOURCE = "db" if (synced or BACKEND == "sqlite") else "seed"
+        finally:
+            conn.close()
+
+        _initialized = True
+        log.info("backend=%s db=%s source=%s", BACKEND, DB_PATH, SOURCE)
 
 
 def health() -> dict:
     n = get_conn().execute("SELECT COUNT(*) FROM stock_daily").fetchone()[0]
     return {"status": "ok", "db": DB_PATH, "backend": BACKEND,
-            "stock_daily_rows": int(n), "source": SOURCE}
+            "stock_daily_rows": int(n), "source": SOURCE,
+            "source_db": str(SOURCE_SQLITE),
+            "tables": {t: _count(get_conn(), t) for t, _, _ in _SYNC_TABLES}}
 
 
 def _select_cols() -> str:
