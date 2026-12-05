@@ -45,3 +45,21 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | 财务 | Tushare / AkShare | 巨潮(cninfo) | 公告日 |
 | 资金流/龙虎榜 | AkShare(东财) | 交易所 | 收盘后 |
 | 板块 | AkShare | 东财 | 收盘后 |
+
+## M1 已知缺口（v0.1 范围内不修，M2 前统一处理）
+
+> 本节只记录事实与当前取值，**不改变 v0.1 的字段定义，也不升版本**。任何一项被修复时，按正常流程升 version。
+> 逐条证据见 `data/docs/landing-report.md`（T3）、`data/docs/reuse-inventory.md`（T2）。
+
+| # | 缺口 | 当前处理 | 影响 |
+| --- | --- | --- | --- |
+| G1 | 源库 `st_stock_daily.volume` 单位不统一：科创板=股，主板/创业板=手 | 迁移时非科创板 ×100，统一为「股」 | 已消除；新增数据须继续按板别归一 |
+| G2 | 旧库无复权因子，且其 OHLC 是「以 2026 年年中为基准的复权序列」，与 Baostock 前复权基准不同 | `adj_factor` 留 NULL；历史价改由 Baostock 前复权（`adjustflag=2`）全量重采 | 旧库价格不得与新数据混用 |
+| G3 | 旧库无流通股本 | `turnover` 迁移行为 NULL（北交所增量亦为 NULL，占当日 6.4%） | 换手率类信号暂不可用于迁移段 |
+| G4 | 涨停池 `st_limit_stock` 自 2023-05-17 才有 | 2023-05-17 前 `is_limit_up/down` 仅按板别阈值 + 收盘=最高/最低派生 | 早期涨跌停标记精度约 0.8，且不含 ST 差异 |
+| G5 | 旧库 `st_sector_daily` 无 `rank` / `up_count` / `down_count`，且 `amount` 语义不符 | 迁移时 `amount` 置 NULL，三个统计列置 NULL | 板块强度排序不可用于迁移段 |
+| G6 | 旧库无北交所；Baostock 不支持北交所；东财 push2 接口在本机被网络策略拦截 | 北交所只能走 AkShare 快照（不复权）；`fund_flow` / `sector_daily` 增量补口暂不可用 | 单日 `stock_daily` 为混合口径（沪深 Baostock 前复权 + 北交所 AkShare 不复权），表内无 source 列可区分 |
+| G7 | `fund_flow` 的 `super_large/large/medium/small` 四档免费源均拿不到（仅 `main_net_inflow` 有值） | 四档留 NULL | 资金流分档类因子不可用 |
+| G8 | `stock_fina` 在本文档有定义，`db-schema.sql` 无该表 | 采集器可产出，落地器抛 `ContractTableMissing` 拒绝私建 | 财务数据 M1 不落地；M2 补表时一并升版本 |
+| G9 | `lhb_seat` 无主键 | 按 (code, trade_date) 整日整股替换保证幂等 | 同一股票同日多席位无法去重到行级 |
+| G10 | `is_limit_up/down`（收盘=理论涨跌停价）与 `limit_up_pool`（东财池）口径不同，后者不含 ST | 两套各自独立，不互相覆盖 | 2026-12-04 实测 `is_limit_down`=70 vs 池 57，差额 13 只中 8 只为 ST；两者不可混用 |
