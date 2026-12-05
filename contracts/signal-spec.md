@@ -1,4 +1,4 @@
-# 信号规范 v0.3（B2 维护）
+# 信号规范 v0.4（B2 维护）
 
 ## 信号 schema
 每个信号必须声明：
@@ -35,3 +35,20 @@ status: draft|backtested|retired
 - 只用 `as_of <= trade_date` 的数据。
 - 未回测信号强制 `disclaimer`，前端不得展示为可执行。
 - 信号升级（draft→backtested）需附 walkforward 回测报告。
+
+## v0.4 补充：声明与接口的分层
+
+信号声明（`describe()`）有 9 个字段，`GET /signals` 只返回其中 6 个。这是**有意的**，
+不是遗漏：
+
+| 字段 | `describe()` | `GET /signals` | 说明 |
+| --- | --- | --- | --- |
+| `id` / `name` / `version` / `params` / `status` / `disclaimer` | ✓ | ✓ | 列表页消费 |
+| `inputs` / `as_of_rule` / `output` / `sample_gate` | ✓ | ✗ | 属声明自检信息，列表接口不返回 |
+
+契约 `openapi.yaml` 的 `Signal` schema 只声明接口实际返回的 6 个字段。
+**消费方不得假设列表接口有 `inputs`/`as_of_rule`/`output`/`sample_gate`**；
+需要这些信息时读 `signals/registry.py` 的 `describe()` 或单独接口（尚未提供）。
+
+`params` 的结构（`ParamSpec`）是前端的参数表单来源：`type` / `default` / `min` / `max` /
+`choices`。前端按 spec 渲染控件，不硬编码任何信号的参数名——新增信号不需要改前端。
