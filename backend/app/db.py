@@ -30,6 +30,12 @@ log = logging.getLogger("quant.db")
 
 _local = threading.local()
 
+# 所有线程打开过的连接都登记在这里，close_all() 才能统一关闭。
+# 同步端点跑在 anyio 的 worker 线程里，只关主线程的连接会漏掉它们，
+# 进程退出时 DuckDB 析构在 Linux 上抛 terminate。
+_all_conns: set = set()
+_all_lock = threading.Lock()
+
 BACKEND = "sqlite"      # duckdb | sqlite，init 后确定
 DB_PATH = str(TARGET)
 SOURCE = "seed"         # db | seed，init 后确定
@@ -132,24 +138,27 @@ def get_conn():
             init()  # 未 init 时补跑，避免 BACKEND/DB_PATH 不一致
         c = _open()
         _local.conn = c
+        with _all_lock:
+            _all_conns.add(c)
     return c
 
 
-def close_conn() -> None:
-    """关闭当前线程的连接。
+def close_all() -> None:
+    """关闭所有线程打开过的连接。
 
     DuckDB 的 C++ 析构在进程退出时可能抛 `terminate called without an active
-    exception`（Linux 上实测，Python GC 顺序不确定）。显式关闭可避免，
-    也让 TestClient 退出后能立刻释放文件锁。
+    exception`（Linux 上实测）。同步端点跑在 anyio worker 线程，必须按登记表
+    统一关闭，只关当前线程不够。
     """
-    c = getattr(_local, "conn", None)
-    if c is None:
-        return
+    with _all_lock:
+        conns = list(_all_conns)
+        _all_conns.clear()
+    for c in conns:
+        try:
+            c.close()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("关闭连接失败: %s", exc)
     _local.conn = None
-    try:
-        c.close()
-    except Exception as exc:  # noqa: BLE001
-        log.warning("关闭连接失败: %s", exc)
 
 
 def _rows(sql: str, args: tuple = ()) -> list[dict]:

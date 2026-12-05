@@ -23,7 +23,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        db.close_conn()
+        db.close_all()
 
 
 app = FastAPI(title="Quant System API", version="0.1.0", lifespan=lifespan)
