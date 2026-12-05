@@ -45,20 +45,55 @@ function sumOf(names: readonly string[]): number {
 }
 
 /**
- * KPI 直接读 11 档 buckets 的合计，不做分档计算。
- * 注意档位语义：
- *  - 正档合计是「涨幅 ≥1%」，负档合计是「跌幅 ≤-1%」，都不是全部涨/跌家数
- *    （0<pct<1 与 -1<pct<0 落在 '-1~1' 档，不在正负档里）；
- *  - '-1~1' 是 -1% ≤ 涨跌幅 < 1%，不是「平盘(=0)」；
- *  - '>=10' / '<=-10' 是「涨幅 ≥10% / 跌幅 ≤-10% 家数」，不等于涨跌停家数。
- * 全部按档位事实命名，不假装成真实涨跌家数。
+ * 两套口径并存，都对，但语义不同：
+ *  - KPI「上涨/下跌/平盘家数」用后端的真实计数 up_count/down_count/flat_count
+ *    （pct_chg >0 / <0 / =0），覆盖全部个股，含 0<pct<1 与 -1<pct<0；
+ *  - 11 档柱状图与「涨幅≥10% / 跌幅≤-10%」用 buckets 档位语义：
+ *    正档合计是「涨幅 ≥1%」，负档合计是「跌幅 ≤-1%」，都小于真实涨/跌家数；
+ *    '-1~1' 是 -1% ≤ 涨跌幅 < 1%，不是平盘(=0)；边界档含非涨跌停个股。
+ * 不要把档位合计当成涨跌家数，也不要把平盘计数当成 '-1~1' 档。
  */
-const gain1Plus = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 1)))
-const loss1Minus = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === -1)))
+const upCount = computed(() => breadth.data.value?.up_count)
+const downCount = computed(() => breadth.data.value?.down_count)
+const flatCount = computed(() => breadth.data.value?.flat_count)
 const withinOnePct = computed(() => sumOf(BUCKET_ORDER.filter((n) => bucketSign(n) === 0)))
 const gain10Plus = computed(() => buckets.value['>=10'] ?? 0)
 const loss10Minus = computed(() => buckets.value['<=-10'] ?? 0)
 const sample = computed(() => breadth.data.value?.sample ?? 0)
+
+/**
+ * 自洽校验：up + down + flat === sample，且 11 档合计 === sample。
+ * null_count 不计入 sample（pct_chg IS NULL），故当日全部行数 = sample + null_count；
+ * 前端拿不到独立的总行数，只能校验这两条恒等式。不自洽时不静默显示错数。
+ */
+const breadthConsistent = computed(() => {
+  const d = breadth.data.value
+  if (!d) return false
+  const counts = d.up_count + d.down_count + d.flat_count
+  const bucketSum = BUCKET_ORDER.reduce((acc, n) => acc + (d.buckets[n] ?? 0), 0)
+  return counts === d.sample && bucketSum === d.sample
+})
+
+watch(breadth.data, (d) => {
+  if (!d) return
+  const counts = d.up_count + d.down_count + d.flat_count
+  const bucketSum = BUCKET_ORDER.reduce((acc, n) => acc + (d.buckets[n] ?? 0), 0)
+  if (counts !== d.sample || bucketSum !== d.sample) {
+    console.warn('[breadth] 口径不自洽，KPI 暂不显示', {
+      up: d.up_count,
+      down: d.down_count,
+      flat: d.flat_count,
+      null: d.null_count,
+      sample: d.sample,
+      bucketSum,
+    })
+  }
+})
+
+/** 不自洽时三个计数显示「—」，避免把错数当真相。 */
+function countText(v: number | undefined): string {
+  return breadthConsistent.value ? fmtInt(v) : '—'
+}
 
 const barPoints = computed<BarPoint[]>(() =>
   BUCKET_ORDER.map((name) => ({
@@ -113,8 +148,9 @@ const breadthEmpty = computed(
       />
       <div v-else class="kpi-row">
         <Stat label="样本数" :value="fmtInt(sample)" />
-        <Stat label="涨幅≥1% 家数" :value="fmtInt(gain1Plus)" color="up" hint="正档合计" />
-        <Stat label="跌幅≤-1% 家数" :value="fmtInt(loss1Minus)" color="down" hint="负档合计" />
+        <Stat label="上涨家数" :value="countText(upCount)" color="up" hint="pct_chg > 0" />
+        <Stat label="下跌家数" :value="countText(downCount)" color="down" hint="pct_chg < 0" />
+        <Stat label="平盘家数" :value="countText(flatCount)" color="flat" hint="pct_chg = 0" />
         <Stat label="±1% 内" :value="fmtInt(withinOnePct)" color="flat" hint="-1~1 档" />
         <Stat label="涨幅≥10%" :value="fmtInt(gain10Plus)" color="up" hint="含非涨停" />
         <Stat label="跌幅≤-10%" :value="fmtInt(loss10Minus)" color="down" hint="含非跌停" />
@@ -245,7 +281,7 @@ const breadthEmpty = computed(
 .kpi-panel { margin-bottom: var(--sp-16); }
 .kpi-row {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: var(--sp-16);
 }
 .main-grid { margin-bottom: var(--sp-16); }

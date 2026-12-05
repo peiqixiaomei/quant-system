@@ -38,13 +38,21 @@ export interface HealthResponse {
   tables?: Record<string, number>
 }
 
-/** /market/breadth：11 档，左闭右开，合计 = sample */
+/**
+ * /market/breadth：11 档，左闭右开，合计 = sample。
+ * 另含真实涨跌家数（pct_chg >0 / <0 / =0 / NULL），与 11 档口径不同、互不影响：
+ * up_count + down_count + flat_count === sample，再加 null_count === 当日全部行数。
+ */
 export interface BreadthResponse {
   date: string
   sample: number
   source: string
   buckets: Record<string, number>
   sum_matches_sample: boolean
+  up_count: number
+  down_count: number
+  flat_count: number
+  null_count: number
 }
 
 export interface DailyRow {
