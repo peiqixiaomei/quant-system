@@ -1,4 +1,5 @@
 """T12：report 的 aux 接入、--aux-db 后备、ST 对照档、可复现。"""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -67,9 +68,23 @@ def _build(path, *, aux: bool = True, legacy: bool = False) -> str:
             cur = base + (i + 1) * 0.01
             conn.execute(
                 "INSERT INTO stock_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (code, d, cur, cur + 0.05, cur - 0.05, cur, prev,
-                 1_000_000, cur * 1_000_000, None, None, 1.0, 0, 0,
-                 f"{d} 15:30:00"),
+                (
+                    code,
+                    d,
+                    cur,
+                    cur + 0.05,
+                    cur - 0.05,
+                    cur,
+                    prev,
+                    1_000_000,
+                    cur * 1_000_000,
+                    None,
+                    None,
+                    1.0,
+                    0,
+                    0,
+                    f"{d} 15:30:00",
+                ),
             )
         if i % 5 == 0:
             for code, _ in CODES:
@@ -79,21 +94,26 @@ def _build(path, *, aux: bool = True, legacy: bool = False) -> str:
                 )
     if aux:
         conn.executescript(AUX_SCHEMA)
-        conn.execute("INSERT INTO stock_meta VALUES (?,?,?,?,?)",
-                     (ST_CODE, "平安银行", 1, "主板", "2026-12-05 18:00:00"))
-        conn.execute("INSERT INTO stock_meta VALUES (?,?,?,?,?)",
-                     ("600000.SH", "浦发银行", 0, "主板", "2026-12-05 18:00:00"))
+        conn.execute(
+            "INSERT INTO stock_meta VALUES (?,?,?,?,?)",
+            (ST_CODE, "平安银行", 1, "主板", "2026-12-05 18:00:00"),
+        )
+        conn.execute(
+            "INSERT INTO stock_meta VALUES (?,?,?,?,?)",
+            ("600000.SH", "浦发银行", 0, "主板", "2026-12-05 18:00:00"),
+        )
         for code, _ in CODES:
-            conn.execute("INSERT INTO stock_industry VALUES (?,?,?,?)",
-                         (code, "hy_bank", "银行", "2026-12-05 18:00:00"))
+            conn.execute(
+                "INSERT INTO stock_industry VALUES (?,?,?,?)",
+                (code, "hy_bank", "银行", "2026-12-05 18:00:00"),
+            )
     if legacy:
         conn.executescript(LEGACY_SCHEMA)
-        conn.execute("INSERT INTO st_stock_universe VALUES (?,?,?)",
-                     ("600519.SH", 1, "2026-12-05 18:00:00"))
-        conn.execute("INSERT INTO st_sector_member VALUES (?,?)",
-                     ("600000.SH", "hy_bank"))
-        conn.execute("INSERT INTO st_sector_daily VALUES (?,?,?)",
-                     ("hy_bank", DATES[0], "hy"))
+        conn.execute(
+            "INSERT INTO st_stock_universe VALUES (?,?,?)", ("600519.SH", 1, "2026-12-05 18:00:00")
+        )
+        conn.execute("INSERT INTO st_sector_member VALUES (?,?)", ("600000.SH", "hy_bank"))
+        conn.execute("INSERT INTO st_sector_daily VALUES (?,?,?)", ("hy_bank", DATES[0], "hy"))
     conn.commit()
     conn.close()
     return str(path)
@@ -164,15 +184,14 @@ def test_content_hash_reproducible(main_db):
     a = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
     b = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
     assert a["content_hash"] == b["content_hash"]
-    assert [r["fingerprint"] for r in a["results"]] == [
-        r["fingerprint"] for r in b["results"]]
+    assert [r["fingerprint"] for r in a["results"]] == [r["fingerprint"] for r in b["results"]]
 
 
 def test_render_markdown_states_lookahead_and_sample(main_db):
     payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
     md = report.render_markdown(payload)
     assert "ST 快照前视偏差" in md
-    assert "样本仍在增长" in md
+    assert "股票池仍在回填" in md
     assert "stock_meta" in md and "stock_industry" in md
     assert "degraded" in md
     assert "历史版本（T7" in md

@@ -61,14 +61,19 @@ ST_CONTROL_HOLDING = 5
 # 证据跑只对每个信号选一个代表配置做参数扰动/起点/成本敏感性，避免 10 个配置
 # × 8 个成本档把报告跑到几十分钟。代表配置与主表默认档一致。
 EVIDENCE_CONFIGS = [
-    ("longtou_shouyin", {"min_streak": 3, "lookback": 10, "max_wait": 5}, 5),
-    ("yiyang_chuansixian", {"vol_ratio": 1.5, "body_pct": 0.05}, 5),
+    ("longtou_shouyin", {"min_streak": 3}, 5),
+    ("yiyang_chuansixian", {}, 5),
 ]
 
 # 只扰动真正可调的参数，避免把 min_listed_days 这类数据口径参数也扫一遍。
 EVIDENCE_TUNABLES = {
     "longtou_shouyin": ("min_streak", "lookback", "max_wait"),
     "yiyang_chuansixian": ("vol_ratio", "body_pct"),
+}
+
+EVIDENCE_TUNABLE_DEFAULTS = {
+    "longtou_shouyin": {"lookback": 10, "max_wait": 5},
+    "yiyang_chuansixian": {"vol_ratio": 1.5, "body_pct": 0.05},
 }
 
 # 随机基准与 bootstrap 的固定 seed：报告必须可复现，两次运行分布不能漂移。
@@ -351,7 +356,8 @@ def _evidence_one(
             "return_dates": series["dates"],
         }
     )
-    tunables = {k: params[k] for k in EVIDENCE_TUNABLES.get(signal_id, ()) if k in params}
+    base_params = {**EVIDENCE_TUNABLE_DEFAULTS.get(signal_id, {}), **params}
+    tunables = {k: base_params[k] for k in EVIDENCE_TUNABLES.get(signal_id, ()) if k in base_params}
     param_rows = _param_evidence(
         store, pool, calendar, aux, cache, signal_id, tunables, holding, start, end
     )
@@ -787,7 +793,7 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     lines: list[str] = []
     a = lines.append
 
-    a("# T12 信号回测报告（契约 v0.2 主数据 · B3 回测引擎 × B2 信号）")
+    a("# T12 信号回测报告（契约 v0.3 主数据 · B3 回测引擎 × B2 信号）")
     a("")
     _render_evidence_head(a, payload)
     a("## 历史版本（T7，保留以便对照）")
@@ -814,32 +820,43 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("- 旧报告的样本外区间为 2024-07-31 ~ 2026-10-26 的 9 段 × 60 日。")
     a("")
     a(
-        "本版（T12）在契约 v0.2 主数据上补齐 `stock_meta(is_st)` 与 `stock_industry` 后重跑；"
+        "本版（T12）在契约 v0.3 主数据上补齐 `stock_daily.is_st` 与 `stock_industry` 后重跑；"
         "两版的数据库不同（见下方样本说明），**指标不可直接逐位对照**，只能对照方向。"
     )
     a("")
-    a("## ⚠️ ST 快照前视偏差（必须与所有含 ST 剔除的指标一起读）")
+    if aux.get("st_source") == "stock_daily.is_st":
+        a("## ✅ ST 数据口径：逐日历史（无前视偏差）")
+        a("")
+        a(
+            "- 本库 `stock_daily.is_st` 已覆盖全部交易日，信号按 T 日及以前的逐日 ST"
+            "状态判定，**不再使用当前快照**，因此不存在「今天知道后来被 ST」的前视偏差。"
+        )
+        a(
+            f"- 快照 `{aux.get('st_snapshot_source')}` 仅作为无历史覆盖时的后备；"
+            f"本次历史覆盖完整，快照未参与判定。"
+        )
+        a("- 下方「ST 剔除对照」仍保留，用于量化 ST 剔除本身的影响。")
+    else:
+        a("## ⚠️ ST 快照前视偏差（必须与所有含 ST 剔除的指标一起读）")
+        a("")
+        a(
+            f"- `{aux.get('st_source')}` 是**当前快照**（`as_of={aux.get('st_as_of') or '—'}`，"
+            f"{aux.get('st_codes', 0)} 只被标为 ST），不是历史逐日的 ST 状态。"
+        )
+        a(
+            "- 用它判定历史某日某票是否 ST，等于「今天知道这只票**后来**被 ST」——"
+            "这是**前视偏差**。真实交易中，T 日只能知道 T 日之前的 ST 状态。"
+        )
+        a(
+            "- 默认行为：`exclude_st=true` 照常生效（业务上更接近「避开 ST」的意图），"
+            "但本节指标因此**带有前视偏差，不能当作可交易收益**。"
+        )
+        a(
+            "- 对照：下方「ST 剔除对照」表把默认档再跑一档 `exclude_st=false`，"
+            "两版并列，用于量化 ST 剔除到底影响多少。"
+        )
     a("")
-    a(
-        f"- `stock_meta.is_st` 是**当前快照**（`as_of={aux.get('st_as_of') or '—'}`，"
-        f"{aux.get('st_codes', 0)} 只被标为 ST），不是历史逐日的 ST 状态。"
-    )
-    a(
-        "- 用它判定历史某日某票是否 ST，等于「今天知道这只票**后来**被 ST」——"
-        "这是**前视偏差**。真实交易中，T 日只能知道 T 日之前的 ST 状态。"
-    )
-    a(
-        "- 默认行为：`exclude_st=true` 照常生效（业务上更接近「避开 ST」的意图），"
-        "但本节指标因此**带有前视偏差，不能当作可交易收益**。"
-    )
-    a(
-        "- 对照：下方「ST 剔除对照」表把默认档再跑一档 `exclude_st=false`，"
-        "两版并列，用于量化 ST 剔除到底影响多少。若两版差异很小，说明 ST 票在"
-        "本样本中本就很少命中，前视偏差对结论的影响可忽略；差异大则必须等"
-        "历史逐日 ST 数据落地后重跑。"
-    )
-    a("")
-    a("## ⚠️ 样本说明：样本仍在增长，结论仍不具统计意义")
+    a("## ⚠️ 样本说明：股票池仍在回填")
     a("")
     a(
         f"- 本次回测的数据版本：`rows={dv['rows']}`、`codes={dv['codes']}`、"
@@ -857,8 +874,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
             f"{windows[-1]['test'][1]} 的 {len(windows)} 段 × 60 个交易日**。"
         )
     a(
-        "- **结论：样本仍在增长，当前所有指标仅用于验证「信号 → 撮合 → 绩效」链路"
-        "可复现，不具统计意义，不能作为信号有效性的证据。数据补齐后必须重跑本报告。**"
+        "- **结论：股票池仍在回填，绝对收益与基准都会随股票池变化；本报告的显著性、"
+        "多重检验与稳健性结论只对当前数据快照成立。数据补齐后必须按同一口径重跑。**"
     )
     a("")
     a("### 补充数据接入状态（aux）")
