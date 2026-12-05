@@ -331,6 +331,28 @@ def test_a1_significant_negative_still_scores_as_credible_conclusion():
     assert out["rating"] in {"中", "高"}
 
 
+def test_a1_raw_p_alone_does_not_score():
+    """BH 不显著时原始 p 达标也记 0：报告以多重检验校正为准。"""
+    r = _result()
+    mt = {
+        "per_config": [
+            {
+                "signal": r["signal"],
+                "params": r["params"],
+                "holding_days": r["holding_days"],
+                "t": 3.0,
+                "p_value": 0.04,
+                "significant": True,
+            }
+        ],
+        "benjamini_hochberg": {"adjusted_p_values": [0.2]},
+    }
+    out = methodology.credibility(r, mt, {"fragile_params": []})
+    assert out["sig_direction"] == "not_significant"
+    assert out["components"]["significance"]["score"] == 0
+    assert "未过多重检验" in out["components"]["significance"]["note"]
+
+
 # ---------------------------------------------------------------- A2 撤回：lag 固定 5
 def test_a2_lag_is_fixed_at_five():
     """A2 撤回：日收益是队列每日盯市，不存在 MA(H) 重叠，lag 固定 5。"""
