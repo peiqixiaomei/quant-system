@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 from engine import metrics
 from engine.calendar import TradingCalendar
@@ -55,12 +56,20 @@ class BacktestResult:
 class BacktestEngine:
     def __init__(self, store: DataStore, calendar: TradingCalendar,
                  signal_source: SignalSource, matcher: Matcher,
-                 config: BacktestConfig | None = None):
+                 config: BacktestConfig | None = None,
+                 st_lookup: Callable[[str, str], bool | None] | None = None):
         self.store = store
         self.calendar = calendar
         self.signal_source = signal_source
         self.matcher = matcher
         self.config = config or BacktestConfig()
+        self.st_lookup = st_lookup
+
+    def _is_st(self, code: str, trade_date: str) -> bool:
+        """按成交日判定 ST；无 lookup 时保持旧行为（按非 ST）。"""
+        if self.st_lookup is None:
+            return False
+        return bool(self.st_lookup(code, trade_date))
 
     def run(self, start: str, end: str) -> BacktestResult:
         cfg = self.config
@@ -108,7 +117,8 @@ class BacktestEngine:
                 # 依赖这条：只在成员变化时下单，否则每日按漂移后的价格重算
                 # 整手数会持续产生微调交易（滑点与费用被凭空放大）。
                 if targets != last_targets:
-                    pending = self._build_orders(d, targets, portfolio, access)
+                    exec_date = dates[i + 1] if i + 1 < len(dates) else None
+                    pending = self._build_orders(d, exec_date, targets, portfolio, access)
                     last_targets = targets
 
         result.traded_notional = portfolio.traded_notional
@@ -129,17 +139,21 @@ class BacktestEngine:
         # 「距上次信号已过 k 个交易日」，即 sessions - 1 >= k，故用 > k。
         return self.calendar.sessions(last_signal_day, date) > self.config.rebalance_every
 
-    def _build_orders(self, date: str, targets: list[str], portfolio: Portfolio,
-                      access: DataAccess) -> list[Order]:
+    def _build_orders(self, date: str, exec_date: str | None, targets: list[str],
+                      portfolio: Portfolio, access: DataAccess) -> list[Order]:
         orders: list[Order] = []
         target_set = set(targets)
+        def is_st(code: str) -> bool:
+            return self._is_st(code, exec_date) if exec_date else False
+
         # 卖出不在目标里的持仓（可卖部分）
         for code in list(portfolio.positions):
             if code in target_set:
                 continue
             avail = portfolio.available(code)
             if avail > 0:
-                orders.append(Order(code, "sell", avail, date, reason="rebalance_out"))
+                orders.append(Order(code, "sell", avail, date,
+                                    reason="rebalance_out", is_st=is_st(code)))
         if not targets:
             return orders
         # 等权目标金额：用当日收盘价估算，实际以次日开盘价成交
@@ -153,10 +167,12 @@ class BacktestEngine:
             target_qty = int(equity * weight / bar.close) // 100 * 100
             delta = target_qty - have
             if delta >= 100:
-                orders.append(Order(code, "buy", delta, date, reason="rebalance_in"))
+                orders.append(Order(code, "buy", delta, date,
+                                    reason="rebalance_in", is_st=is_st(code)))
             elif delta <= -100 and portfolio.available(code) > 0:
                 qty = min(-delta, portfolio.available(code))
-                orders.append(Order(code, "sell", qty, date, reason="rebalance_trim"))
+                orders.append(Order(code, "sell", qty, date,
+                                    reason="rebalance_trim", is_st=is_st(code)))
         return orders
 
 
