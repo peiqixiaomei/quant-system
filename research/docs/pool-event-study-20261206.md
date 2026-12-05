@@ -1,6 +1,6 @@
 # 涨停池事件研究
 
-生成时间：2026-12-06T00:04:05。所有数字由 `python -m research.pool_run` 从只读 canonical 库实际计算，无手填值。
+生成时间：2026-12-06T00:06:02。所有数字由 `python -m research.pool_run` 从只读 canonical 库实际计算，无手填值。
 
 ## 0. 样本覆盖声明（先读）
 
