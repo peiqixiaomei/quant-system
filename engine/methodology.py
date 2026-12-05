@@ -1,0 +1,326 @@
+"""报告方法论层：把回测结果转成可判断「结论是否可信」的证据。
+
+输入是 `engine.cohort.CohortWalkForward` 的窗口（含 test_dates / test_equity /
+benchmark_equity），输出是 JSON 友好的 dict，供 `engine.report` 渲染。
+
+关键口径：
+- 显著性检验的对象是**日超额收益**（策略日收益 − 基准日收益），不是年化收益。
+  年化收益是复利变换，直接对年化做 t 检验会掩盖日频波动。
+- 窗口之间不重叠（step == test），但窗口内日收益有自相关；用 Newey-West HAC。
+- 多重检验的 m 是「报告里实际跑过的配置数」，包括 ST 对照档；不能只数主表。
+- 随机基准/股票池 bootstrap 的 seed 必须写进 payload，报告里原样展示。
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+from engine import metrics, stats
+
+
+def window_daily_series(windows: Sequence) -> dict:
+    """把每个窗口的净值拆成日收益，拼成连续的 OOS 日收益序列。
+
+    `test_dates` 长度 = 净值长度；收益从第二个日期开始，所以日期序列用
+    `test_dates[1:]`。窗口首日不计收益，与 `_chain` 的口径一致。
+    """
+    dates: list[str] = []
+    strat: list[float] = []
+    bench: list[float] = []
+    for w in windows:
+        s = metrics.daily_returns(w.test_equity)
+        b = metrics.daily_returns(w.benchmark_equity)
+        n = min(len(s), len(b))
+        dates.extend(list(w.test_dates[1 : 1 + n]))
+        strat.extend(s[:n])
+        bench.extend(b[:n])
+    excess = [a - b for a, b in zip(strat, bench)]
+    return {
+        "dates": dates,
+        "strategy_returns": strat,
+        "benchmark_returns": bench,
+        "excess_returns": excess,
+    }
+
+
+def equity_from_returns(returns: Sequence[float], start: float = 1.0) -> list[float]:
+    eq = [float(start)]
+    for r in returns:
+        eq.append(eq[-1] * (1.0 + float(r)))
+    return eq
+
+
+def result_significance(result: dict, *, alpha: float = 0.05, lags: int = 5) -> dict:
+    """对单个配置的日超额收益做 HAC t 检验（双侧）。"""
+    excess = result.get("excess_returns") or []
+    out = stats.mean_significance(excess, lags=lags, alpha=alpha, h0=0.0)
+    out["signal"] = result.get("signal")
+    out["params"] = result.get("params")
+    out["holding_days"] = result.get("holding_days")
+    out["annual_excess"] = (result.get("excess") or {}).get("annual_return")
+    return out
+
+
+def multiple_testing_for_results(
+    results: Sequence[dict], *, alpha: float = 0.05, lags: int = 5
+) -> dict:
+    """对报告里所有配置的日超额收益做多重检验。
+
+    每个配置一个双侧 p 值；m = len(results)。同时给出 Bonferroni 与 BH。
+    """
+    per = [result_significance(r, alpha=alpha, lags=lags) for r in results]
+    p_values = [r["p_value"] for r in per]
+    mt = stats.multiple_testing(p_values, alpha=alpha)
+    mt["per_config"] = per
+    mt["lag"] = lags
+    mt["p_value_side"] = "two-sided"
+    mt["tested_n"] = len(results)
+    mt["expected_false_positives"] = round(len(results) * alpha, 6)
+    return mt
+
+
+def time_evidence_from_result(result: dict) -> dict:
+    """用连续 OOS 日收益重建净值，再按自然年拆。"""
+    returns = result.get("strategy_returns") or []
+    dates = result.get("return_dates") or []
+    eq = equity_from_returns(returns)
+    # return_dates[t] 对应 eq[t+1]（收益 t 发生后的净值），对齐长度。
+    return _time_evidence(dates, eq[1:])
+
+
+def _time_evidence(dates: Sequence[str], equity: Sequence[float]) -> dict:
+    from engine.robustness import time_robustness
+
+    out = time_robustness(dates, equity)
+    out["equity_start"] = equity[0] if equity else None
+    out["equity_end"] = equity[-1] if equity else None
+    return out
+
+
+def _score_sample(result: dict) -> tuple[int, str]:
+    trades = (result.get("metrics") or {}).get("n_trades", 0)
+    windows = len(result.get("windows") or [])
+    if trades >= 300 and windows >= 8:
+        return 3, f"{trades} 笔交易 / {windows} 个样本外窗口"
+    if trades >= 100 and windows >= 5:
+        return 2, f"{trades} 笔交易 / {windows} 个样本外窗口"
+    if trades >= 30:
+        return 1, f"{trades} 笔交易 / {windows} 个样本外窗口（偏少）"
+    return 0, f"{trades} 笔交易 / {windows} 个样本外窗口（不足）"
+
+
+def _score_significance(result: dict, mt: dict) -> tuple[int, str]:
+    key = (
+        result.get("signal"),
+        result.get("holding_days"),
+        tuple(sorted((result.get("params") or {}).items())),
+    )
+    per = None
+    for row in mt.get("per_config", []):
+        row_key = (
+            row.get("signal"),
+            row.get("holding_days"),
+            tuple(sorted((row.get("params") or {}).items())),
+        )
+        if row_key == key:
+            per = row
+            break
+    if per is None:
+        return 0, "未找到该配置的检验结果"
+    raw_p = per.get("p_value", 1.0)
+    # 找到对应的 BH adjusted p
+    idx = None
+    for i, row in enumerate(mt.get("per_config", [])):
+        row_key = (
+            row.get("signal"),
+            row.get("holding_days"),
+            tuple(sorted((row.get("params") or {}).items())),
+        )
+        if row_key == key:
+            idx = i
+            break
+    bh_p = (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [1.0])[
+        idx if idx is not None else 0
+    ]
+    if bh_p <= 0.01:
+        return 3, f"BH 校正后 p={bh_p:.4g}（原始 p={raw_p:.4g}）"
+    if bh_p <= 0.05:
+        return 2, f"BH 校正后 p={bh_p:.4g}（原始 p={raw_p:.4g}）"
+    if raw_p <= 0.05:
+        return 1, f"原始 p={raw_p:.4g}，但 BH 校正后 p={bh_p:.4g}（不显著）"
+    return 0, f"原始 p={raw_p:.4g}，BH 校正后 p={bh_p:.4g}（不显著）"
+
+
+def _score_robustness(
+    robustness: dict, random_bench: dict | None, cost: dict | None
+) -> tuple[int, str]:
+    score = 0
+    notes = []
+    fragile = robustness.get("fragile_params") or []
+    if not fragile:
+        score += 1
+        notes.append("参数扰动无脆弱项")
+    else:
+        notes.append(f"脆弱参数: {', '.join(fragile)}")
+    time = robustness.get("time") or {}
+    share = time.get("best_year_share_of_gain")
+    if share is not None and share <= 0.6 and time.get("positive_years", 0) >= 2:
+        score += 1
+        notes.append(f"收益未过度集中（最好年份占 {share:.0%}）")
+    elif share is not None:
+        notes.append(f"收益集中（最好年份占 {share:.0%}）")
+    starts = robustness.get("starts") or {}
+    if starts.get("n") and starts.get("positive") is not None:
+        if starts["positive"] == starts["n"]:
+            score += 1
+            notes.append(f"起点敏感: {starts['n']} 个起点全为正")
+        else:
+            notes.append(f"起点敏感: {starts['positive']}/{starts['n']} 个起点为正")
+    if random_bench and random_bench.get("percentile") is not None:
+        pct = random_bench["percentile"]
+        if pct >= 0.95:
+            score += 1
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}")
+        else:
+            notes.append(f"随机 5 股基准百分位 {pct:.0%}（未显著超过随机）")
+    if cost and cost.get("death") is not None:
+        notes.append(f"死亡成本: {cost['death']['slippage_bps']}bps")
+    return min(score, 3), "；".join(notes)
+
+
+def credibility(
+    result: dict,
+    mt: dict,
+    robustness: dict,
+    random_bench: dict | None = None,
+    cost: dict | None = None,
+) -> dict:
+    """0-9 分可信度：样本 0-3 + 显著性 0-3 + 稳健性 0-3。"""
+    s_sample, n_sample = _score_sample(result)
+    s_sig, n_sig = _score_significance(result, mt)
+    s_rob, n_rob = _score_robustness(robustness, random_bench, cost)
+    total = s_sample + s_sig + s_rob
+    if total >= 7:
+        rating = "高"
+    elif total >= 4:
+        rating = "中"
+    else:
+        rating = "低"
+    return {
+        "score": total,
+        "max_score": 9,
+        "rating": rating,
+        "components": {
+            "sample": {"score": s_sample, "max": 3, "note": n_sample},
+            "significance": {"score": s_sig, "max": 3, "note": n_sig},
+            "robustness": {"score": s_rob, "max": 3, "note": n_rob},
+        },
+    }
+
+
+def verdict(
+    results: Sequence[dict],
+    mt: dict,
+    robustness_by_signal: dict,
+    random_bench: dict | None,
+    costs_by_signal: dict,
+) -> dict:
+    """明确回答：原结论「信号无效」是更强、被推翻、还是仍不确定。
+
+    只有「存在配置在 BH 校正后显著为正，且该配置参数稳健、随机基准百分位
+    >=95%、成本后仍为正」才可能判为 overturned。否则：
+    - 所有主配置年化超额 <= 0 且 BH 不显著为正 -> stronger
+    - 方向混杂 -> uncertain
+    """
+    positives = []
+    negatives = []
+    for r in results:
+        ann = (r.get("excess") or {}).get("annual_return")
+        if ann is None:
+            continue
+        (positives if ann > 0 else negatives).append(r)
+    overturned = []
+    for r in positives:
+        key = (
+            r.get("signal"),
+            r.get("holding_days"),
+            tuple(sorted((r.get("params") or {}).items())),
+        )
+        bh_p = None
+        for i, row in enumerate(mt.get("per_config", [])):
+            row_key = (
+                row.get("signal"),
+                row.get("holding_days"),
+                tuple(sorted((row.get("params") or {}).items())),
+            )
+            if row_key == key:
+                bh_p = (mt.get("benjamini_hochberg", {}).get("adjusted_p_values") or [1.0])[i]
+                break
+        rob = robustness_by_signal.get(r.get("signal"), {})
+        cost = costs_by_signal.get(r.get("signal"), {})
+        if (
+            bh_p is not None
+            and bh_p <= 0.05
+            and not rob.get("fragile_params")
+            and random_bench
+            and (random_bench.get("percentile") or 0) >= 0.95
+            and cost.get("death") is None
+        ):
+            overturned.append(r)
+    if overturned:
+        verdict = "overturned"
+        text = (
+            "至少一个配置在多重检验校正后显著为正，且通过参数、随机基准与成本"
+            "三项稳健性检查；原结论被推翻。"
+        )
+    elif positives and negatives:
+        verdict = "uncertain"
+        text = "方向混杂：部分配置为正、部分为负，且没有配置通过全部校正与稳健性检查。"
+    else:
+        verdict = "stronger"
+        text = "所有主配置的年化超额仍为负，BH 校正后没有显著为正的配置；原结论「信号无效」更强。"
+    return {
+        "verdict": verdict,
+        "text": text,
+        "n_positive": len(positives),
+        "n_negative": len(negatives),
+        "overturned_configs": [
+            {
+                "signal": r.get("signal"),
+                "params": r.get("params"),
+                "holding_days": r.get("holding_days"),
+            }
+            for r in overturned
+        ],
+    }
+
+
+def checks() -> dict:
+    """报告里必须显式列出的两项排除检查。"""
+    return {
+        "multiple_testing": {
+            "counted": "报告实际跑过的全部配置（主表 + ST 对照），不是只数主表",
+            "side": "双侧",
+            "overlap": "窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）",
+            "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
+        },
+        "lookahead": {
+            "signal": "信号在 T 收盘后生成，StoreView.as_of=T，越界抛 FutureDataError",
+            "execution": "T+1 开盘成交，Matcher 硬断言 exec_date > signal_date",
+            "benchmark": "基准只用同一日期的收盘价，不参与策略决策",
+            "random": "随机基准与 bootstrap 只读收盘价，seed 固定并写入 payload",
+            "tests": "tests/engine/test_lookahead.py 的 10 个未来函数测试必须全过",
+        },
+    }
+
+
+__all__ = [
+    "window_daily_series",
+    "equity_from_returns",
+    "result_significance",
+    "multiple_testing_for_results",
+    "time_evidence_from_result",
+    "credibility",
+    "verdict",
+    "checks",
+]
