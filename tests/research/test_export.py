@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 import research.data
-from research.data import export_snapshot, snapshot_info
+from research.data import _verify_snapshot, export_snapshot, snapshot_info
 from research.export import main as export_main
 from research.run import main as run_main
 from tests.research.conftest import make_panel, write_sqlite
@@ -26,7 +27,7 @@ def _live_wal_db(path: Path, rows: int = 500) -> sqlite3.Connection:
     con.executemany(
         "INSERT INTO stock_daily VALUES (?, ?, ?, ?)",
         [
-            (f"{i % 5:06d}.SZ", f"2024-01-{i % 28 + 1:02d}", 10.0 + i, 1_000_000.0)
+            (f"{i % 5:06d}.SZ", f"2024-01-{i // 5 + 1:02d}", 10.0 + i, 1_000_000.0)
             for i in range(rows)
         ],
     )
@@ -109,7 +110,7 @@ def test_export_deletes_destination_when_self_check_fails(tmp_path: Path, monkey
         info = real_info(path)
         return research.data.SnapshotInfo(
             path=info.path,
-            rows=info.rows + 1,
+            rows=info.rows - 5,
             codes=info.codes,
             start=info.start,
             end=info.end,
@@ -119,9 +120,107 @@ def test_export_deletes_destination_when_self_check_fails(tmp_path: Path, monkey
         )
 
     monkeypatch.setattr(research.data, "snapshot_info", bad_info)
-    with pytest.raises(ValueError, match="self-check failed"):
+    with pytest.raises(ValueError, match="rows 0 outside"):
         export_snapshot(src, dst)
     assert not dst.exists()
+
+
+def test_verify_snapshot_rejects_row_count_below_before(tmp_path: Path):
+    dst = write_sqlite(
+        tmp_path / "snap.db",
+        make_panel(pd.bdate_range("2024-01-01", periods=5), ["000001.SZ"]),
+    )
+    with pytest.raises(ValueError, match="outside"):
+        _verify_snapshot(dst, before=10, after=20)
+
+
+def test_verify_snapshot_rejects_duplicate_keys(tmp_path: Path):
+    dst = write_sqlite(
+        tmp_path / "snap.db",
+        make_panel(pd.bdate_range("2024-01-01", periods=5), ["000001.SZ"]),
+    )
+    rows = snapshot_info(dst).rows
+    con = sqlite3.connect(dst)
+    try:
+        existing = con.execute(
+            "SELECT code, trade_date FROM stock_daily LIMIT 1"
+        ).fetchone()
+        con.execute(
+            "INSERT INTO stock_daily (code, trade_date, close, volume) VALUES (?, ?, 10.0, 1.0)",
+            existing,
+        )
+        con.commit()
+    finally:
+        con.close()
+    with pytest.raises(ValueError, match="duplicate"):
+        _verify_snapshot(dst, before=rows, after=rows + 1)
+
+
+def test_export_succeeds_while_source_is_being_written(tmp_path: Path):
+    src = tmp_path / "live.db"
+    con = sqlite3.connect(src, check_same_thread=False)
+    con.execute("PRAGMA journal_mode=wal")
+    con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute(
+        "CREATE TABLE stock_daily (code TEXT, trade_date TEXT, close REAL, volume REAL)"
+    )
+    con.executemany(
+        "INSERT INTO stock_daily VALUES (?, ?, ?, ?)",
+        [
+            (f"{i % 50:06d}.SZ", f"2024-{i // 500 + 1:02d}-{i // 50 % 10 + 1:02d}", 10.0, 1.0)
+            for i in range(500)
+        ],
+    )
+    con.commit()
+    stop = threading.Event()
+    counter = {"n": 500}
+
+    def writer() -> None:
+        writer_con = sqlite3.connect(src, check_same_thread=False, timeout=30)
+        writer_con.execute("PRAGMA wal_autocheckpoint=0")
+        try:
+            while not stop.is_set():
+                counter["n"] += 1
+                i = counter["n"]
+                writer_con.execute(
+                    "INSERT INTO stock_daily VALUES (?, ?, ?, ?)",
+                    (
+                        f"{i % 50:06d}.SZ",
+                        f"2026-{i:08d}",
+                        10.0,
+                        1.0,
+                    ),
+                )
+                writer_con.commit()
+        finally:
+            writer_con.close()
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    results: list[tuple[int, int, int, int]] = []
+    try:
+        for attempt in range(4):
+            dst = tmp_path / f"snap-{attempt}.db"
+            before = _readonly_rows(src)
+            info = export_snapshot(src, dst)
+            after = _readonly_rows(src)
+            dup = sqlite3.connect(f"file:{dst.as_posix()}?mode=ro", uri=True)
+            try:
+                dup_count = dup.execute(
+                    "SELECT COUNT(*) FROM (SELECT code, trade_date FROM stock_daily "
+                    "GROUP BY 1, 2 HAVING COUNT(*) > 1)"
+                ).fetchone()[0]
+            finally:
+                dup.close()
+            assert dup_count == 0
+            assert before <= info.rows <= after
+            results.append((before, info.rows, after, dup_count))
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+        con.close()
+    assert len(results) == 4
+    print("concurrent exports (before, dst_rows, after, dup_keys):", results)
 
 
 def test_run_requires_explicit_snapshot():

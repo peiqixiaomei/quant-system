@@ -119,14 +119,74 @@ def _counts(con: sqlite3.Connection) -> tuple[int, int, str, str]:
     return int(rows), int(codes), str(start), str(end)
 
 
+def _duplicate_keys(con: sqlite3.Connection) -> int:
+    (count,) = con.execute(
+        "SELECT COUNT(*) FROM ("
+        "SELECT code, trade_date FROM stock_daily "
+        "GROUP BY 1, 2 HAVING COUNT(*) > 1)"
+    ).fetchone()
+    return int(count)
+
+
+def _verify_snapshot(
+    dst: Path,
+    before: int,
+    after: int,
+    src: str | Path | None = None,
+) -> None:
+    """Assert that ``dst`` is one consistent snapshot taken during a copy.
+
+    The source may be written while ``VACUUM INTO`` runs, so the export is not
+    expected to match the pre-copy count exactly.  It must instead satisfy:
+
+    * ``before <= dst.rows <= after`` (it contains a point-in-time state);
+    * ``(code, trade_date)`` has no duplicate rows (no torn write);
+    * when ``src`` is given, code coverage and the date range match the
+      post-copy source: same ``codes``/``start``, and ``dst.end <= src.end``.
+
+    Raises :class:`ValueError` with the observed counts otherwise.
+    """
+    info = snapshot_info(dst)
+    rows, codes, start, end = info.rows, info.codes, info.start, info.end
+    con = sqlite3.connect(f"file:{dst.as_posix()}?mode=ro", uri=True)
+    try:
+        duplicates = _duplicate_keys(con)
+    finally:
+        con.close()
+    problems: list[str] = []
+    if not before <= rows <= after:
+        problems.append(f"rows {rows} outside [{before}, {after}]")
+    if duplicates:
+        problems.append(f"{duplicates} duplicate (code, trade_date) keys")
+    if src is not None:
+        src_con = sqlite3.connect(f"file:{Path(src).as_posix()}?mode=ro", uri=True)
+        try:
+            _, src_codes, src_start, src_end = _counts(src_con)
+        finally:
+            src_con.close()
+        if codes != src_codes:
+            problems.append(f"codes {codes} != source {src_codes}")
+        if start != src_start:
+            problems.append(f"start {start} != source {src_start}")
+        if end > src_end:
+            problems.append(f"end {end} later than source {src_end}")
+    if problems:
+        raise ValueError(
+            "snapshot self-check failed: "
+            f"before={before}, dst.rows={rows}, after={after}, "
+            f"duplicate_keys={duplicates}; " + "; ".join(problems)
+        )
+
+
 def export_snapshot(src: str | Path, dst: str | Path) -> SnapshotInfo:
     """Copy a live SQLite database into an immutable single-file snapshot.
 
     ``src`` is opened read-only and copied with ``VACUUM INTO``, so no write
     lock is taken and uncheckpointed WAL pages are folded into ``dst``.  The
-    destination must not exist; it is never overwritten.  After copying, the
-    row/code/date counts of ``dst`` are compared with ``src`` and a mismatch
-    deletes ``dst`` and raises.
+    destination must not exist; it is never overwritten.  Because the source
+    may keep accepting writes during the copy, the exported row count is only
+    required to fall between counts taken immediately before and after the
+    copy; see :func:`_verify_snapshot`.  A failed check deletes ``dst``.
     """
     source = Path(src)
     target = Path(dst)
@@ -138,20 +198,19 @@ def export_snapshot(src: str | Path, dst: str | Path) -> SnapshotInfo:
 
     con = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
     try:
-        expected = _counts(con)
+        before = _counts(con)[0]
         con.execute("VACUUM INTO ?", (str(target),))
     finally:
         con.close()
 
     try:
+        after_con = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+        try:
+            after = _counts(after_con)[0]
+        finally:
+            after_con.close()
+        _verify_snapshot(target, before, after, source)
         info = snapshot_info(target)
-        actual = (info.rows, info.codes, info.start, info.end)
-        if actual != expected:
-            raise ValueError(
-                "snapshot self-check failed: "
-                f"source rows/codes/start/end={expected}, "
-                f"exported={actual}"
-            )
     except BaseException:
         target.unlink(missing_ok=True)
         raise
