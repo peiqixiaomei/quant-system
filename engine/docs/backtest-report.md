@@ -2,37 +2,37 @@
 
 ## 结论可信度（先读这一节）
 
-**判定：原结论更强（信号无效）。** 所有主配置的年化超额仍为负，BH 校正后没有显著为正的配置；原结论「信号无效」更强。
+**判定：原结论更强（信号无效）。** 所有主配置的年化超额均为负，其中 6 个在 BH 校正后显著为负（显著反向）；原结论「信号无效」更强。
 
-- 多重检验：共测试 **10** 个配置（主表 + ST 对照），alpha=0.05，complete null 下期望假阳性 **0.50** 个；Bonferroni 拒绝 4 个，BH 拒绝 7 个。
+- 多重检验：共测试 **30** 个配置（主表 + ST 对照 + 试过又放弃的扰动配置 20 个），其中 10 个有 p 值进入 BH（m=10）；Bonferroni 按 30 个全试过的配置校正（m=30），是最保守上界；评分依据 BH。alpha=0.05，complete null 下期望假阳性 **1.50** 个；Bonferroni(m=30) 拒绝 1 个，BH(m=10) 拒绝 7 个。
 - 随机基准与股票池 bootstrap 固定 seed=`20261205`、随机基准 1000 次、bootstrap 100 次；两次报告分布应逐位相同。
-- p 值均为**双侧**；显著性检验对象是**日超额收益**，用 Newey-West HAC(lag=5)，不把重叠窗口当独立样本。
+- p 值均为**双侧**；显著性检验对象是**日超额收益**，用 Newey-West HAC(lag=5)。日收益是队列每日盯市，不是 H 日重叠累计收益，不存在 MA(H) 自相关；H=20 实测 HAC(5)/iid 标准误比在 0.96~1.05。
 
 ### 各配置可信度
 
-| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3) | 稳健性(0-3) | 合计 | 评级 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| longtou_shouyin | min_streak=2 | 5 | 3 | 2 | 0 | **5/9** | **中** |
-| longtou_shouyin | min_streak=2 | 20 | 3 | 3 | 0 | **6/9** | **中** |
-| longtou_shouyin | min_streak=3 | 5 | 3 | 2 | 3 | **8/9** | **高** |
-| longtou_shouyin | min_streak=3 | 20 | 3 | 2 | 0 | **5/9** | **中** |
-| longtou_shouyin | min_streak=4 | 5 | 3 | 1 | 0 | **4/9** | **中** |
-| longtou_shouyin | min_streak=4 | 20 | 3 | 2 | 0 | **5/9** | **中** |
-| yiyang_chuansixian | 默认 | 5 | 3 | 0 | 2 | **5/9** | **中** |
-| yiyang_chuansixian | 默认 | 20 | 3 | 2 | 0 | **5/9** | **中** |
+| 信号 | 参数 | 持有 | 样本(0-3) | 显著性(0-3, BH m=10) | 方向 | t | 稳健性(0-3) | 合计 | 评级 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| longtou_shouyin | min_streak=2 | 5 | 3 | 2 | 显著为负 | -3.03 | 0 | **5/9** | **中** |
+| longtou_shouyin | min_streak=2 | 20 | 3 | 3 | 显著为负 | -4.43 | 0 | **6/9** | **中** |
+| longtou_shouyin | min_streak=3 | 5 | 3 | 2 | 显著为负 | -2.46 | 3 | **8/9** | **高** |
+| longtou_shouyin | min_streak=3 | 20 | 3 | 2 | 显著为负 | -2.87 | 0 | **5/9** | **中** |
+| longtou_shouyin | min_streak=4 | 5 | 3 | 0 | 不显著 | -2.01 | 0 | **3/9** | **低** |
+| longtou_shouyin | min_streak=4 | 20 | 3 | 2 | 显著为负 | -2.39 | 0 | **5/9** | **中** |
+| yiyang_chuansixian | 默认 | 5 | 3 | 0 | 不显著 | -1.51 | 2 | **5/9** | **中** |
+| yiyang_chuansixian | 默认 | 20 | 3 | 2 | 显著为负 | -2.85 | 0 | **5/9** | **中** |
 
-评分口径：样本 0-3（交易笔数与样本外窗口数）、显著性 0-3（BH 校正后 p）、稳健性 0-3（参数扰动、分年、起点、随机基准是否一致支持同一方向）。
-**评分衡量的是「结论是否可信」，不是「策略是否赚钱」**：稳健性按主表方向计分，全负但处处一致的配置同样可以拿满分；低分表示「证据自相矛盾、无法判断」，不代表策略差。评级：0-3 低、4-6 中、7-9 高。
+评分口径：样本 0-3（交易笔数与样本外窗口数）、显著性 0-3（BH 校正后 p；m=10，原始 p 单独达标不给分，报告以多重检验校正为准）、稳健性 0-3（参数扰动、分年、起点、随机基准是否一致支持同一方向）。
+**评分衡量的是「结论是否可信」，不是「策略是否赚钱」**：稳健性按主表方向计分，全负但处处一致的配置同样可以拿满分；低分表示「证据自相矛盾、无法判断」，不代表策略差。评级：0-3 低、4-6 中、7-9 高。「方向」「t」两列只展示显著性方向，不参与评分。
 
 ### 排除检查（结论被推翻前必须先过）
 
 | 类别 | 检查 |
 | --- | --- |
-| 多重检验 | `counted`: 报告实际跑过的全部配置（主表 + ST 对照），不是只数主表 |
+| 多重检验 | `counted`: 报告实际跑过的全部配置（主表 + ST 对照 + 试过又放弃的扰动配置），不是只数主表 |
 | 多重检验 | `side`: 双侧 |
-| 多重检验 | `overlap`: 窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5） |
+| 多重检验 | `overlap`: 窗口不重叠；窗口内日收益用 Newey-West HAC（lag=5）。日收益是队列**每日盯市**，不是 H 日重叠累计收益，不存在 MA(H) 自相关：H=20 实测 HAC(5)/iid 标准误比在 0.96~1.05，lag 取 5/19/39 对 Bonferroni 与 BH 拒绝数无影响 |
 | 多重检验 | `method`: Bonferroni 与 Benjamini-Hochberg 同时报告 |
-| 多重检验 | `dependence`: 10 个配置高度相关，BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效 |
+| 多重检验 | `dependence`: 各配置高度相关（同一份数据、同一信号族的嵌套参数），BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效 |
 | 多重检验 | `expected_fp`: m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」 |
 | 前视/泄漏 | `signal`: 信号在 T 收盘后生成，StoreView.as_of=T，越界抛 FutureDataError |
 | 前视/泄漏 | `execution`: T+1 开盘成交，Matcher 硬断言 exec_date > signal_date |
@@ -87,6 +87,7 @@
 | 持有 | 建仓后第 H 个交易日开盘整批卖出；跌停/停牌顺延 |
 | 组合 | 每批等权持有 top 5，预算 = 当日收盘净值 / H |
 | 费用 | 佣金万 2.5（最低 5 元）、印花税卖出千 1、过户费万 0.1 |
+| 换手 | **双边**口径：买入 + 卖出成交额合计 / 平均净值（`turnover_side="two-sided"`）；单边口径需除以 2 |
 | 基准 | 等权全市场，逐日再平衡，无成本；与策略同口径按窗口归一拼接 |
 | 拼接 | 每段净值除以该段起点后接续（与 `engine.walkforward._chain` 同法），因此每窗口首日不计收益 |
 
@@ -289,26 +290,52 @@
 | 8. 随机选股基准 | 打得过随机抓 5 只吗？ | 跑不赢随机 = 没有选股 alpha |
 | 9. 成本敏感性 | 加上真实成本还剩多少？ | 0bps 就为负 = 亏损与成本无关 |
 
-- 测试数 **N=10**：主表 8 个配置 + ST 对照 2 个。alpha=0.05，**complete null 下期望假阳性 0.50 个**。
-- 原假设：日超额收益均值 = 0；备择：≠ 0（**双侧**）。日超额用 Newey-West HAC(lag=5) 估计标准误。
+- 测试数 **N=30**：主表 + ST 对照 10 个有 p 值进入 BH（m=10）；Bonferroni 按 30 个全试过的配置校正（m=30），是最保守上界；评分依据 BH。另有 20 个试过又放弃的扰动/起点配置只计入 N。alpha=0.05，**complete null 下期望假阳性 1.50 个**。
+- 原假设：日超额收益均值 = 0；备择：≠ 0（**双侧**）。日超额用 Newey-West HAC(lag=5) 估计标准误——日收益是队列每日盯市，不是 H 日重叠累计收益，不存在 MA(H) 自相关。
 - 读法：Bonferroni 控制族错误率，最保守；BH 控制 FDR，更适合「先筛一批候选」。两者都拒绝，才可认为该配置的超额不是多重尝试的运气。
-- **BH 的近似性**：10 个配置高度相关（同一份数据、同一信号族的嵌套参数），BH 只在独立或 PRDS 下严格控 FDR，因此 BH 结果视为近似。Bonferroni 在任意相关结构下都有效；两者都拒绝才认定为真。
-- **期望假阳性的口径**：m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，不是 7 个拒绝里约有 0.5 个是错的。
+- **为什么 Bonferroni 拒绝 1 个、BH 拒绝 7 个**：那 20 个扰动配置没有 p 值，Bonferroni 把「试过就算」计入 m，因此它的 m=30 是最坏情况上界——回答的是「如果连没检验过的选择也算上，还能剩几个」，不是对 10 个检验的校正；BH 的 m=10 才是对实际进入检验的假设做的 FDR 控制。两个数字不同不是矛盾，是两个问题的答案。
+- **BH 的近似性**：10 个配置高度相关（同一份数据、同一信号族的嵌套参数），BH 只在独立或 PRDS 下严格控 FDR，因此 BH 结果视为近似。Bonferroni(m=全尝试数) 在任意相关结构下都有效，但含无 p 值的尝试，是保守上界；BH(m=实际检验数) 控 FDR。两者都拒绝才认定为真。
+- **期望假阳性的口径**：m×alpha 是「全部配置都无真实效应（complete null）」下的期望假阳性个数，不是「拒绝里约有 m×alpha 个是错的」。
 
-| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 原始 p | Bonferroni p | BH p | BH 拒绝 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| longtou_shouyin | min_streak=2 | 5 | -63.35pp | -0.281%/日 | -3.03 | 0.00253 | 0.0253 | 0.01147 | 是 |
-| longtou_shouyin | min_streak=2 | 20 | -52.04pp | -0.225%/日 | -4.43 | 1.143e-05 | 0.0001143 | 0.0001143 | 是 |
-| longtou_shouyin | min_streak=3 | 5 | -73.14pp | -0.340%/日 | -2.46 | 0.01429 | 0.1429 | 0.02464 | 是 |
-| longtou_shouyin | min_streak=3 | 20 | -54.03pp | -0.233%/日 | -2.87 | 0.00428 | 0.0428 | 0.01147 | 是 |
-| longtou_shouyin | min_streak=4 | 5 | -70.57pp | -0.318%/日 | -2.01 | 0.04478 | 0.4478 | 0.05598 | 否 |
-| longtou_shouyin | min_streak=4 | 20 | -50.59pp | -0.213%/日 | -2.39 | 0.01725 | 0.1725 | 0.02464 | 是 |
-| yiyang_chuansixian | 默认 | 5 | -23.50pp | -0.091%/日 | -1.51 | 0.1308 | 1 | 0.1335 | 否 |
-| yiyang_chuansixian | 默认 | 20 | -27.60pp | -0.113%/日 | -2.85 | 0.004588 | 0.04588 | 0.01147 | 是 |
-| longtou_shouyin | exclude_st=False, min_streak=3 | 5 | -71.40pp | -0.327%/日 | -2.44 | 0.01513 | 0.1513 | 0.02464 | 是 |
-| yiyang_chuansixian | exclude_st=False | 5 | -23.27pp | -0.090%/日 | -1.50 | 0.1335 | 1 | 0.1335 | 否 |
+| 信号 | 参数 | 持有 | 年化超额 | 日超额均值 | HAC t | 方向 | 原始 p | Bonferroni p (m=30) | BH p (m=10) | BH 拒绝 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| longtou_shouyin | min_streak=2 | 5 | -63.35pp | -0.281%/日 | -3.03 | **显著为负** | 0.00253 | 0.07591 | 0.01147 | 是 |
+| longtou_shouyin | min_streak=2 | 20 | -52.04pp | -0.225%/日 | -4.43 | **显著为负** | 1.143e-05 | 0.0003428 | 0.0001143 | 是 |
+| longtou_shouyin | min_streak=3 | 5 | -73.14pp | -0.340%/日 | -2.46 | **显著为负** | 0.01429 | 0.4287 | 0.02464 | 是 |
+| longtou_shouyin | min_streak=3 | 20 | -54.03pp | -0.233%/日 | -2.87 | **显著为负** | 0.00428 | 0.1284 | 0.01147 | 是 |
+| longtou_shouyin | min_streak=4 | 5 | -70.57pp | -0.318%/日 | -2.01 | 不显著 | 0.04478 | 1 | 0.05598 | 否 |
+| longtou_shouyin | min_streak=4 | 20 | -50.59pp | -0.213%/日 | -2.39 | **显著为负** | 0.01725 | 0.5175 | 0.02464 | 是 |
+| yiyang_chuansixian | 默认 | 5 | -23.50pp | -0.091%/日 | -1.51 | 不显著 | 0.1308 | 1 | 0.1335 | 否 |
+| yiyang_chuansixian | 默认 | 20 | -27.60pp | -0.113%/日 | -2.85 | **显著为负** | 0.004588 | 0.1376 | 0.01147 | 是 |
+| longtou_shouyin | exclude_st=False, min_streak=3 | 5 | -71.40pp | -0.327%/日 | -2.44 | **显著为负** | 0.01513 | 0.4538 | 0.02464 | 是 |
+| yiyang_chuansixian | exclude_st=False | 5 | -23.27pp | -0.090%/日 | -1.50 | 不显著 | 0.1335 | 1 | 0.1335 | 否 |
 
-**注意**：N 包含 ST 对照档，因为它们在同一个报告里被同时查看；若只数主表 8 个，会低估「挑最好一个」的假阳性概率。
+**注意**：N 包含 ST 对照档与试过又放弃的扰动配置，因为它们在同一个报告里被同时查看；若只数主表，会低估「挑最好一个」的假阳性概率。
+
+试过又放弃的配置（只计入 N，不参与 BH）：
+
+| 信号 | 参数 | 持有 | 类型 | 起点 |
+| --- | --- | --- | --- | --- |
+| longtou_shouyin | lookback=8, max_wait=5, min_streak=3 | 5 | parameter_perturbation | — |
+| longtou_shouyin | lookback=12, max_wait=5, min_streak=3 | 5 | parameter_perturbation | — |
+| longtou_shouyin | lookback=10, max_wait=4, min_streak=3 | 5 | parameter_perturbation | — |
+| longtou_shouyin | lookback=10, max_wait=6, min_streak=3 | 5 | parameter_perturbation | — |
+| longtou_shouyin | lookback=10, max_wait=5, min_streak=2 | 5 | parameter_perturbation | — |
+| longtou_shouyin | lookback=10, max_wait=5, min_streak=4 | 5 | parameter_perturbation | — |
+| longtou_shouyin | min_streak=3 | 5 | start_date | 2024-07-31 |
+| longtou_shouyin | min_streak=3 | 5 | start_date | 2025-01-27 |
+| longtou_shouyin | min_streak=3 | 5 | start_date | 2025-07-29 |
+| longtou_shouyin | min_streak=3 | 5 | start_date | 2026-01-23 |
+| longtou_shouyin | min_streak=3 | 5 | start_date | 2026-07-27 |
+| yiyang_chuansixian | body_pct=0.04, vol_ratio=1.5 | 5 | parameter_perturbation | — |
+| yiyang_chuansixian | body_pct=0.06, vol_ratio=1.5 | 5 | parameter_perturbation | — |
+| yiyang_chuansixian | body_pct=0.05, vol_ratio=1.2 | 5 | parameter_perturbation | — |
+| yiyang_chuansixian | body_pct=0.05, vol_ratio=1.8 | 5 | parameter_perturbation | — |
+| yiyang_chuansixian | 默认 | 5 | start_date | 2024-07-31 |
+| yiyang_chuansixian | 默认 | 5 | start_date | 2025-01-27 |
+| yiyang_chuansixian | 默认 | 5 | start_date | 2025-07-29 |
+| yiyang_chuansixian | 默认 | 5 | start_date | 2026-01-23 |
+| yiyang_chuansixian | 默认 | 5 | start_date | 2026-07-27 |
 
 ## 5. 参数稳健性（单参数 ±20%）
 
@@ -460,7 +487,7 @@
 
 ### longtou_shouyin · min_streak=3 · H=5
 
-**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）
+**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）。基准档：**slip=5bps, comm×1**。
 
 | 滑点 bps | 佣金倍数 | 年化 | 交易笔数 | 备注 |
 | --- | --- | --- | --- | --- |
@@ -473,11 +500,11 @@
 | 20 | 1× | -56.83% | 1320 |  |
 | 20 | 2× | -57.99% | 1319 |  |
 
-**基准档（5bps、1× 佣金）已经为负；0bps 档也为负，说明亏损不是成本造成的，而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。
+**基准档（slip=5bps, comm×1）已经为负；0bps 档也为负，说明亏损不是成本造成的，而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。
 
 ### yiyang_chuansixian · 默认 · H=5
 
-**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）
+**成本敏感性**（滑点 × 佣金倍数；佣金倍数同时放大最低佣金）。基准档：**slip=5bps, comm×1**。
 
 | 滑点 bps | 佣金倍数 | 年化 | 交易笔数 | 备注 |
 | --- | --- | --- | --- | --- |
@@ -490,7 +517,7 @@
 | 20 | 1× | -14.18% | 568 |  |
 | 20 | 2× | -15.26% | 568 |  |
 
-**基准档（5bps、1× 佣金）已经为负；0bps 档也为负，说明亏损不是成本造成的，而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。
+**基准档（slip=5bps, comm×1）已经为负；0bps 档也为负，说明亏损不是成本造成的，而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点，也**不算通过成本检查**（成本门槛要求基准档为正且最苛刻档仍为正）。
 
 ## 10. 可复现性
 
@@ -500,8 +527,7 @@
 
 | 运行 | content_hash | 耗时 |
 | --- | --- | --- |
-| run1 | `dbb0a5c2f859a7be8b5dc0aed3672eb30a37a1493d8030f411deb6046b8816c3` | — |
-| run2 | `dbb0a5c2f859a7be8b5dc0aed3672eb30a37a1493d8030f411deb6046b8816c3` | — |
+| run1 | `4a63d7f15b159f43505f37fa56e04154d6e88bce6cf9f598c5646b7f1c13ca3a` | 80.9s |
 
 复现命令（`snapshot.db` 为运行前复制的 canonical 库）：
 

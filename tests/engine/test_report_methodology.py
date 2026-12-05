@@ -28,6 +28,31 @@ def test_payload_has_evidence_and_seed(payload):
     assert mt["expected_false_positives"] == pytest.approx(0.05 * mt["tested_n"])
 
 
+def test_multiple_testing_m_matches_each_correction(payload):
+    """两个校正的 m 必须与它们各自实际使用的假设数一致（B3 的核心缺陷）。"""
+    mt = payload["evidence"]["multiple_testing"]
+    assert mt["correction_m"]["bonferroni"] == mt["tested_n"]
+    assert mt["correction_m"]["benjamini_hochberg"] == mt["tested_n_with_pvalues"]
+    assert mt["bonferroni"]["tested_n"] == mt["tested_n"]
+    assert mt["benjamini_hochberg"]["tested_n"] == mt["tested_n_with_pvalues"]
+    assert mt["correction_m"]["bonferroni"] > mt["correction_m"]["benjamini_hochberg"]
+    assert mt["bonferroni"]["n_p_values"] == mt["tested_n_with_pvalues"]
+
+
+def test_bonferroni_adjusted_p_uses_full_attempt_count(payload):
+    """Bonferroni p 必须是 min(1, p * tested_n)，不能停在 p * 有 p 值的个数。"""
+    mt = payload["evidence"]["multiple_testing"]
+    m = mt["tested_n"]
+    for row, raw, adjusted in zip(
+        mt["per_config"], mt["bonferroni"]["p_values"], mt["bonferroni"]["adjusted_p_values"]
+    ):
+        assert raw == pytest.approx(row["p_value"])
+        assert adjusted == pytest.approx(min(1.0, raw * m))
+    # 拒绝数也按 m=tested_n 重算，不是按 len(results) 的旧值。
+    expected_reject = sum(1 for p in mt["bonferroni"]["adjusted_p_values"] if p <= mt["alpha"])
+    assert mt["bonferroni"]["n_rejected"] == expected_reject
+
+
 def test_every_main_result_has_significance_and_credibility(payload):
     for r in payload["results"]:
         assert "significance" in r
@@ -88,6 +113,25 @@ def test_report_states_evidence_period(payload):
     assert "样本外" in md
     assert "BH 的近似性" in md
     assert "complete null" in md
+
+
+def test_report_states_both_correction_m(payload):
+    """报告散文必须把两个 m 分开写清楚，不能只出现一个 N。"""
+    md = report.render_markdown(payload)
+    mt = payload["evidence"]["multiple_testing"]
+    mb = mt["correction_m"]["bonferroni"]
+    mh = mt["correction_m"]["benjamini_hochberg"]
+    assert f"m={mb}" in md
+    assert f"m={mh}" in md
+    assert f"Bonferroni 按 {mb} 个全试过的配置校正" in md
+    assert f"{mh} 个有 p 值进入 BH" in md
+    assert "评分依据 BH" in md
+    assert "最保守上界" in md
+    assert "两个数字不同不是矛盾，是两个问题的答案" in md
+    # 表格头也必须各自标出 m，读者只看表也不能误读。
+    assert f"显著性(0-3, BH m={mh})" in md
+    assert f"Bonferroni p (m={mb})" in md
+    assert f"BH p (m={mh})" in md
 
 
 def test_report_markdown_contains_required_sections(payload):

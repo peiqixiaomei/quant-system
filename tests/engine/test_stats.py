@@ -44,10 +44,36 @@ def test_t_invalid_df():
 def test_bonferroni_hand_computed():
     out = stats.bonferroni([0.01, 0.04, 0.03], alpha=0.05)
     assert out["tested_n"] == 3
+    assert out["n_p_values"] == 3
     assert out["expected_false_positives"] == pytest.approx(0.15)
     assert out["adjusted_p_values"] == pytest.approx([0.03, 0.12, 0.09])
     assert out["reject"] == [True, False, False]
     assert out["n_rejected"] == 1
+
+
+def test_bonferroni_m_larger_than_p_values():
+    """m 可以大于 p 值个数：无 p 值的尝试也计入校正（最坏情况上界）。"""
+    out = stats.bonferroni([0.01, 0.04, 0.03], alpha=0.05, m=10)
+    assert out["tested_n"] == 10
+    assert out["n_p_values"] == 3
+    assert out["expected_false_positives"] == pytest.approx(0.5)
+    assert out["adjusted_p_values"] == pytest.approx([0.1, 0.4, 0.3])
+    assert out["reject"] == [False, False, False]
+    assert out["n_rejected"] == 0
+    # 手算：0.01 * 10 = 0.1；0.004 * 30 截到 1。
+    assert stats.bonferroni([0.004], m=30)["adjusted_p_values"] == pytest.approx([0.12])
+    assert stats.bonferroni([0.5], m=30)["adjusted_p_values"] == [1.0]
+
+
+def test_bonferroni_m_none_defaults_to_p_value_count():
+    out = stats.bonferroni([0.01, 0.02])
+    assert out["tested_n"] == 2
+    assert out["n_p_values"] == 2
+
+
+def test_bonferroni_rejects_m_smaller_than_p_values():
+    with pytest.raises(ValueError):
+        stats.bonferroni([0.01, 0.02, 0.03], m=2)
 
 
 def test_benjamini_hochberg_hand_computed():
