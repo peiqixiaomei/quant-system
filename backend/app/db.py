@@ -58,7 +58,7 @@ SEED_SQL = (
 )
 
 DAILY_COLS = ["code", "trade_date", "open", "high", "low", "close",
-              "pre_close", "pct_chg", "volume", "amount"]
+              "pre_close", "pct_chg", "volume", "amount", "is_st"]
 
 # DuckDB 的 REAL 是 float32，取数时统一转 DOUBLE，避免 -6.4 变 -6.400000095...
 _NUMERIC = ("open", "high", "low", "close", "pre_close", "pct_chg", "volume",
@@ -145,6 +145,9 @@ def _rows(sql: str, args: tuple = ()) -> list[dict]:
 def _exec_init(conn):
     for stmt in _statements():
         conn.execute(stmt)
+    # 旧 DuckDB 目标库已存在时 CREATE TABLE IF NOT EXISTS 不会补列，显式补 is_st。
+    if BACKEND == "duckdb":
+        conn.execute("ALTER TABLE stock_daily ADD COLUMN IF NOT EXISTS is_st BOOLEAN")
     if BACKEND == "sqlite":
         conn.commit()
 
@@ -157,12 +160,18 @@ def _seed(conn):
 
 # 同步口径：stock_daily 每次启动增量补（ON CONFLICT DO NOTHING，源库仍在回填）；
 # 其余四表仅当目标表为空时整表灌入（lhb_seat 无主键，不能 ON CONFLICT）。
+# stock_daily 的 SQL 里 {is_st} 由源库列探测结果替换（契约 v0.3：源库可能还没 ALTER 出该列）。
 _SYNC_TABLES: list[tuple[str, str, bool]] = [
     (
         "stock_daily",
-        "INSERT INTO stock_daily SELECT code, CAST(trade_date AS DATE), open, high, low,"
+        # 显式列名：旧目标库的 is_st 由 ALTER 追加在末尾，位置插入会错位。
+        "INSERT INTO stock_daily(code, trade_date, open, high, low, close, pre_close,"
+        " volume, amount, pct_chg, turnover, adj_factor, is_limit_up, is_limit_down,"
+        " is_st, as_of)"
+        " SELECT code, CAST(trade_date AS DATE), open, high, low,"
         " close, pre_close, volume, amount, pct_chg, turnover, adj_factor,"
-        " (is_limit_up <> 0), (is_limit_down <> 0), CAST(as_of AS TIMESTAMP)"
+        " (is_limit_up <> 0), (is_limit_down <> 0), {is_st},"
+        " CAST(as_of AS TIMESTAMP)"
         " FROM src.stock_daily ON CONFLICT DO NOTHING",
         True,
     ),
@@ -203,6 +212,31 @@ def _count(conn, table: str) -> int:
         return -1
 
 
+def _source_columns(conn, table: str) -> set[str]:
+    """探测 attach 的源 SQLite 表列名；表不存在时返回空集。"""
+    try:
+        rows = conn.execute(f"PRAGMA table_info('src.{table}')").fetchall()
+    except Exception as e:
+        log.warning("探测源表 %s 列失败: %s", table, e)
+        return set()
+    return {r[1] for r in rows}
+
+
+def _render_sync_sql(conn, table: str, sql: str) -> str:
+    """按源表实际列填充同步 SQL 模板。
+
+    契约 v0.3 的 stock_daily.is_st 是后加的：源库尚未 ALTER 出该列时用
+    NULL AS is_st 保持目标列结构一致；其余未知占位符直接报错，不静默吞掉。
+    """
+    if "{is_st}" not in sql:
+        return sql
+    cols = _source_columns(conn, table)
+    if not cols:
+        raise ValueError(f"源表 {table} 不存在或无列信息")
+    is_st = "TRY_CAST(is_st AS BOOLEAN)" if "is_st" in cols else "NULL"
+    return sql.replace("{is_st}", is_st)
+
+
 def _sync_from_sqlite(conn) -> bool:
     """DuckDB 目标：attach 源 SQLite，按表同步。返回 attach 是否成功。
 
@@ -221,7 +255,7 @@ def _sync_from_sqlite(conn) -> bool:
         for table, sql, incremental in _SYNC_TABLES:
             try:
                 if incremental or _count(conn, table) == 0:
-                    conn.execute(sql)
+                    conn.execute(_render_sync_sql(conn, table, sql))
             except Exception as e:  # 源库缺表/字段不一致：跳过该表
                 log.warning("同步 %s 失败: %s", table, e)
         return True
@@ -276,12 +310,26 @@ def health() -> dict:
             "tables": {t: _count(get_conn(), t) for t, _, _ in _SYNC_TABLES}}
 
 
+def _has_col(conn, table: str, col: str) -> bool:
+    try:
+        rows = conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+    except Exception:
+        return False
+    return any(r[1] == col for r in rows)
+
+
 def _select_cols() -> str:
-    if BACKEND == "duckdb":
-        return ", ".join(
-            f"CAST({c} AS DOUBLE) AS {c}" if c in _NUMERIC else c for c in DAILY_COLS
-        )
-    return ", ".join(DAILY_COLS)
+    # 回退 SQLite 时目标库可能就是旧 canonical，未必有 is_st（v0.3 才加）。
+    has_is_st = _has_col(get_conn(), "stock_daily", "is_st")
+    cols = []
+    for c in DAILY_COLS:
+        if c == "is_st" and not has_is_st:
+            cols.append("NULL AS is_st")
+        elif BACKEND == "duckdb" and c in _NUMERIC:
+            cols.append(f"CAST({c} AS DOUBLE) AS {c}")
+        else:
+            cols.append(c)
+    return ", ".join(cols)
 
 
 def daily(code: str, start: str | None, end: str | None) -> list[dict]:
