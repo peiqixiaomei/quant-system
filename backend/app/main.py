@@ -29,7 +29,7 @@ async def lifespan(_app: FastAPI):
         db.close_all()
 
 
-app = FastAPI(title="Quant System API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Quant System API", version="0.8.0", lifespan=lifespan)
 app.include_router(risk_api.router)
 
 
@@ -43,11 +43,24 @@ def market_daily(
     code: str = Query(..., description="股票代码，如 600000.SH"),
     start: str | None = Query(None, description="起始日 YYYY-MM-DD"),
     end: str | None = Query(None, description="结束日 YYYY-MM-DD"),
+    limit: int | None = Query(None, ge=1, le=10000, description="最多返回行数"),
+    offset: int = Query(0, ge=0, description="跳过前 N 行"),
 ):
-    rows = db.daily(code, start, end)
-    if not rows:
+    if limit is None and offset:
+        limit = 10000
+    rows, total = db.daily_page(code, start, end, limit=limit, offset=offset)
+    if total == 0:
         raise HTTPException(404, f"no data for {code}")
-    return {"code": code, "count": len(rows), "source": db.SOURCE, "rows": rows}
+    return {
+        "code": code, "count": len(rows), "total": total,
+        "limit": limit, "offset": offset,
+        "source": db.SOURCE, "rows": rows,
+    }
+
+
+@app.get("/market/latest-trade-date")
+def market_latest_trade_date():
+    return db.latest_trade_date()
 
 
 @app.get("/market/breadth")
@@ -211,5 +224,30 @@ def backtest_get(runId: str):
 def paper_account_orders(id: str):
     try:
         return business.account_orders(id, db_path=_business_db())
+    except business.UnknownAccount:
+        raise HTTPException(404, f"unknown account: {id}")
+
+
+@app.get("/paper/accounts/{id}/pnl")
+def paper_account_pnl(
+    id: str,
+    date: str | None = Query(None, description="估值日 YYYY-MM-DD，缺省取最新交易日"),
+):
+    if date is not None:
+        try:
+            Date.fromisoformat(date)
+        except ValueError:
+            raise HTTPException(422, "date 必须是 YYYY-MM-DD")
+    latest = db.latest_trade_date()
+    as_of = date or latest["trade_date"]
+    if as_of is None:
+        raise HTTPException(503, "行情库无数据，无法估值")
+    try:
+        codes = business.account_codes(id, db_path=_business_db())
+    except business.UnknownAccount:
+        raise HTTPException(404, f"unknown account: {id}")
+    closes = db.latest_closes(codes, as_of)
+    try:
+        return business.account_pnl(id, as_of, closes, db_path=_business_db())
     except business.UnknownAccount:
         raise HTTPException(404, f"unknown account: {id}")

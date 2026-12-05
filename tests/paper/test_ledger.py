@@ -28,7 +28,8 @@ def test_buy_fill_position_and_cash(ledger, broker, store):
     assert len(pos) == 1 and pos[0]["qty"] == 1000
     assert pos[0]["avg_cost"] == pytest.approx(10.3051, abs=1e-4)
     assert ledger.order(oid)["status"] == "filled"
-    assert ledger.order(oid)["trade_date"] == "2024-01-03"
+    assert ledger.order(oid)["order_date"] == "2024-01-02"
+    assert ledger.order(oid)["fill_date"] == "2024-01-03"
 
 
 def test_sell_returns_cash_and_fifo_pnl(ledger, broker, store):

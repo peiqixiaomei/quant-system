@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 from engine.data import DataStore  # noqa: E402
 from paper.broker import Broker  # noqa: E402
 from paper.ledger import Ledger  # noqa: E402
+from paper.migrations import migrate_order_dates  # noqa: E402
 from paper.store import SCHEMA  # noqa: E402
 
 
@@ -64,6 +65,7 @@ def conn() -> sqlite3.Connection:
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.executescript(SCHEMA.read_text(encoding="utf-8"))
+    migrate_order_dates(c)
     yield c
     c.close()
 

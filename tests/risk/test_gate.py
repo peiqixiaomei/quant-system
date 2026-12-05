@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from paper.ledger import Ledger
+from paper.migrations import migrate_order_dates
 from paper.store import SCHEMA
 from risk.gate import evaluate_orders, gate_orders
 from risk.rules import RiskConfig
@@ -19,6 +20,7 @@ def ledger() -> Ledger:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+    migrate_order_dates(conn)
     yield Ledger(conn)
     conn.close()
 

@@ -3,12 +3,14 @@
 契约表（`contracts/db-schema.sql`）：
 
 - `paper_account(account_id, name, cash, created_at)`
-- `paper_order(order_id, account_id, code, side, qty, price, status, trade_date, created_at)`
+- `paper_order(order_id, account_id, code, side, qty, price, status,
+  order_date, fill_date, created_at)`
 - `paper_position(account_id, code, qty, avg_cost)`
 
 契约没有「成交价/成交量/成交日/费用/拒单原因」等列，因此本模块的口径是：
 
-- `paper_order.trade_date`：`pending` 时是**委托日**；成交后改写为**成交日**。
+- `paper_order.order_date`：**决策日**（下单日），永不改写。
+- `paper_order.fill_date`：**成交日**；`pending`/`rejected` 时为 NULL。
 - `paper_order.price`：`pending` 时是**委托价**；成交后改写为**成交价**。
 - `paper_order.qty`：成交后改写为**实际成交量**（撮合可能因现金/成交量约束缩量）。
 - 费用不落库：按 `engine.matcher.FeeModel` 从成交额**确定性重算**（同一份费用规则，
@@ -100,7 +102,7 @@ class Ledger:
         order_id = _new_id("ord")
         self.conn.execute(
             "INSERT INTO paper_order(order_id, account_id, code, side, qty, price,"
-            " status, trade_date, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            " status, order_date, fill_date, created_at) VALUES(?,?,?,?,?,?,?,?,NULL,?)",
             (order_id, account_id, code, side, int(qty), float(price), "pending",
              str(trade_date)[:10], _now()),
         )
@@ -110,7 +112,7 @@ class Ledger:
     def order(self, order_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT order_id, account_id, code, side, qty, price, status,"
-            " trade_date, created_at FROM paper_order WHERE order_id=?",
+            " order_date, fill_date, created_at FROM paper_order WHERE order_id=?",
             (order_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -119,8 +121,8 @@ class Ledger:
         """委托日严格早于 exec_date 的待成交委托（T+1）。"""
         rows = self.conn.execute(
             "SELECT order_id, account_id, code, side, qty, price, status,"
-            " trade_date, created_at FROM paper_order"
-            " WHERE account_id=? AND status='pending' AND trade_date < ?"
+            " order_date, fill_date, created_at FROM paper_order"
+            " WHERE account_id=? AND status='pending' AND order_date < ?"
             " ORDER BY created_at, rowid",
             (account_id, str(exec_date)[:10]),
         ).fetchall()
@@ -128,7 +130,7 @@ class Ledger:
 
     def orders(self, account_id: str, status: str | None = None) -> list[dict]:
         sql = ("SELECT order_id, account_id, code, side, qty, price, status,"
-               " trade_date, created_at FROM paper_order WHERE account_id=?")
+               " order_date, fill_date, created_at FROM paper_order WHERE account_id=?")
         args: list = [account_id]
         if status:
             sql += " AND status=?"
@@ -208,7 +210,7 @@ class Ledger:
 
         # 成交价存全精度：滑点后的价（如 10.48524）四舍五入到分会让现金重放对不上。
         self.conn.execute(
-            "UPDATE paper_order SET status='filled', qty=?, price=?, trade_date=?"
+            "UPDATE paper_order SET status='filled', qty=?, price=?, fill_date=?"
             " WHERE order_id=?",
             (fill_qty, float(fill_price), fill_date, order_id),
         )
@@ -216,7 +218,8 @@ class Ledger:
         return {
             "order_id": order_id, "account_id": account_id, "code": code,
             "side": side, "qty": fill_qty, "price": round(float(fill_price), 4),
-            "trade_date": fill_date, "notional": notional, "fees": fee,
+            "order_date": order["order_date"], "fill_date": fill_date,
+            "notional": notional, "fees": fee,
             "cash": self.cash(account_id),
         }
 
@@ -262,7 +265,7 @@ class Ledger:
         row = self.conn.execute(
             "SELECT COALESCE(SUM(qty), 0) AS q FROM paper_order"
             " WHERE account_id=? AND code=? AND side='buy' AND status='filled'"
-            " AND trade_date=?",
+            " AND fill_date=?",
             (account_id, code, str(date)[:10]),
         ).fetchone()
         return int(row["q"] or 0)
@@ -331,13 +334,13 @@ class Ledger:
 
     def fifo_realized(self, account_id: str, as_of_date: str | None = None) -> float:
         """先进先出已实现盈亏（含费用）。按成交日 + 插入顺序重放。"""
-        sql = ("SELECT order_id, code, side, qty, price, trade_date FROM paper_order"
+        sql = ("SELECT order_id, code, side, qty, price, fill_date FROM paper_order"
                " WHERE account_id=? AND status='filled'")
         args: list = [account_id]
         if as_of_date:
-            sql += " AND trade_date<=?"
+            sql += " AND fill_date<=?"
             args.append(str(as_of_date)[:10])
-        sql += " ORDER BY trade_date, rowid"
+        sql += " ORDER BY fill_date, created_at, rowid"
         rows = self.conn.execute(sql, tuple(args)).fetchall()
         lots: dict[str, list[list[float]]] = {}
         realized = 0.0
