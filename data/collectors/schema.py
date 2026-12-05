@@ -18,7 +18,7 @@ DATASET_COLUMNS: dict[str, list[str]] = {
         "code", "trade_date",
         "open", "high", "low", "close", "pre_close",
         "volume", "amount", "pct_chg", "turnover", "adj_factor",
-        "is_limit_up", "is_limit_down",
+        "is_limit_up", "is_limit_down", "is_st",
     ],
     "sector_daily": [
         "sector_code", "sector_name", "trade_date",
@@ -65,7 +65,10 @@ NUMERIC_COLUMNS = {
     "small", "buy_amount", "sell_amount", "roe", "revenue_yoy", "profit_yoy",
 }
 INTEGER_COLUMNS = {"volume", "board_count", "rank", "up_count", "down_count"}
-BOOL_COLUMNS = {"is_limit_up", "is_limit_down"}
+BOOL_COLUMNS = {"is_limit_up", "is_limit_down", "is_st"}
+
+# 契约演进新增列：旧采集路径可能不产出，缺失时写 NULL（不报错、不补 0）。
+OPTIONAL_COLUMNS = {"is_st"}
 
 # ---------------------------------------------------------------- 代码归一化
 _SUFFIX_ALIASES = {"sh": "SH", "ss": "SH", "sz": "SZ", "bj": "BJ"}
@@ -202,7 +205,8 @@ def finalize(
     date_col = DATE_COLUMN[dataset]
     if df is None or len(df) == 0:
         return empty(dataset)
-    missing = [c for c in columns if c not in df.columns and c != date_col]
+    missing = [c for c in columns
+               if c not in df.columns and c != date_col and c not in OPTIONAL_COLUMNS]
     if missing and strict:
         raise ValueError(f"{dataset} 缺少契约列: {missing}")
     out = pd.DataFrame(index=df.index)

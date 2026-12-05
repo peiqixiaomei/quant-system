@@ -142,3 +142,91 @@ def test_mark_failed_records_error(con):
     row = con.execute("SELECT status,error FROM backfill_state WHERE code='600000.SH'").fetchone()
     assert row[0] == "failed"
     assert "timeout" in row[1]
+
+
+# ---------------------------------------------------------------- is_st 落库（v0.3）
+def test_build_rows_writes_is_st():
+    raw = [
+        _raw("2024-01-02", 5.9, 5.9, is_st="0"),
+        _raw("2024-01-03", 5.9, 5.9, is_st="1"),
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    assert "is_st" in df.columns
+    assert df["is_st"].tolist() == [0, 1]
+
+
+class _FakeCollector:
+    """只实现 restamp 用到的三个方法。"""
+
+    def __init__(self, st_map, hist_map=None):
+        self.st_map = st_map
+        self.hist_map = hist_map or {}
+
+    def st_flags(self, code, start, end):
+        return [["2024-01-02", "1", "0"], ["2024-01-03", "1", "1"]]
+
+    def history_range(self, code, start, end, *, adjustflag="2"):
+        return self.hist_map.get(code, [])
+
+    def adjust_events(self, code, start, end):
+        return []
+
+
+def _seed(con, code="600000.SH"):
+    df = B.build_rows(code, [
+        _raw("2024-01-02", 5.90, 5.91, is_st="0"),
+        _raw("2024-01-03", 5.95, 5.90, is_st="0"),
+    ], [])
+    Landing(con).write(df, "stock_daily")
+    return df
+
+
+def test_restamp_st_updates_only_is_st(con):
+    _seed(con)
+    before = [tuple(r) for r in con.execute(
+        "SELECT open,high,low,close,pre_close,volume,amount,pct_chg,turnover,"
+        "adj_factor,is_limit_up,is_limit_down,as_of FROM stock_daily "
+        "WHERE code='600000.SH' ORDER BY trade_date")]
+    # 让 is_st 初始为 0，验证被改成逐日值
+    assert [tuple(r) for r in con.execute("SELECT is_st FROM stock_daily")] == [(0,), (0,)]
+    res = B.restamp_st(["600000.SH"], db=_db_path(con),
+                       collector=_FakeCollector({}), verify_codes=[])
+    assert res["aborted"] is False and res["updated_rows"] == 2
+    assert [tuple(r) for r in con.execute(
+        "SELECT is_st FROM stock_daily ORDER BY trade_date")] == [(0,), (1,)]
+    after = [tuple(r) for r in con.execute(
+        "SELECT open,high,low,close,pre_close,volume,amount,pct_chg,turnover,"
+        "adj_factor,is_limit_up,is_limit_down,as_of FROM stock_daily "
+        "WHERE code='600000.SH' ORDER BY trade_date")]
+    assert before == after
+
+
+def test_restamp_verify_detects_field_drift(con):
+    _seed(con)
+    # 重采返回的收盘价与库中不同 -> 必须判 diff 并中止
+    raw = [_raw("2024-01-02", 9.99, 5.91, is_st="0"),
+           _raw("2024-01-03", 5.95, 5.90, is_st="1")]
+    res = B.restamp_st(["600000.SH"], db=_db_path(con),
+                       collector=_FakeCollector({}, {"600000.SH": raw}))
+    assert res["aborted"] is True
+    assert res["verified"][0]["status"] == "diff"
+    assert any(d["column"] == "close" for d in res["verified"][0]["diffs"])
+    # 中止后不得覆盖任何行
+    assert [tuple(r) for r in con.execute("SELECT is_st FROM stock_daily")] == [(0,), (0,)]
+
+
+def test_restamp_verify_clean_passes(con):
+    _seed(con)
+    raw = [_raw("2024-01-02", 5.90, 5.91, is_st="0"),
+           _raw("2024-01-03", 5.95, 5.90, is_st="1")]
+    res = B.restamp_st(["600000.SH"], db=_db_path(con),
+                       collector=_FakeCollector({}, {"600000.SH": raw}))
+    assert res["verified"][0]["status"] == "ok"
+    assert res["verified"][0]["diffs"] == []
+
+
+def _db_path(con):
+    for r in con.execute("PRAGMA database_list"):
+        if r[1] == "main":
+            return r[2]
+    raise AssertionError("no main db")

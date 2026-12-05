@@ -175,6 +175,7 @@ def build_rows(code: str, raw_rows: list[list[str]],
             "adj_factor": fore_factor(d),
             "is_limit_up": int(t3common.is_limit_up(close, high, pre, band)),
             "is_limit_down": int(t3common.is_limit_down(close, low, pre, band)),
+            "is_st": int(is_st),
             "as_of": f"{d} {AS_OF_TIME}",
         })
         if close is not None:
@@ -296,6 +297,175 @@ def run_backfill(
     return stats
 
 
+# ----------------------------------------------------------------- is_st 重采
+# 契约 v0.3：已回填的行缺 is_st。重采只补该列，其它字段保持原值，
+# 避免复权基准随新除权事件漂移导致历史价格整体变化。
+STAMP_COLUMNS = (
+    "open", "high", "low", "close", "pre_close", "volume", "amount",
+    "pct_chg", "turnover", "adj_factor", "is_limit_up", "is_limit_down", "as_of",
+)
+
+
+def _code_range(con: sqlite3.Connection, code: str) -> tuple[str, str] | None:
+    row = con.execute(
+        "SELECT MIN(trade_date), MAX(trade_date) FROM stock_daily WHERE code=?",
+        (code,)).fetchone()
+    return (row[0], row[1]) if row and row[0] else None
+
+
+def _retry_fetch(fn, attempts: int = 3, backoff: float = 5.0):
+    """Baostock 服务端偶发 10002007「接收数据异常」，重试即可。"""
+    last: Exception | None = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if i < attempts - 1:
+                time.sleep(backoff * (i + 1))
+    assert last is not None
+    raise last
+
+
+def verify_restamp_consistency(
+    code: str, con: sqlite3.Connection, collector: BaostockCollector,
+    *, atol: float = 1e-9,
+) -> dict:
+    """重采一只股票并与库中现值逐列比对（除 is_st 外必须完全一致）。
+
+    用完整 build_rows（前复权 + 复权事件）重算，证明「重采不会改变已有字段」；
+    任一处不一致即返回 diffs，调用方应停止覆盖。
+    """
+    rng = _code_range(con, code)
+    if rng is None:
+        return {"code": code, "status": "not_in_db", "diffs": []}
+    start, end = rng
+    raw = _retry_fetch(lambda: collector.history_range(code, start, end, adjustflag="2"))
+    events = _retry_fetch(lambda: collector.adjust_events(code, ADJ_EVENT_START, end))
+    fresh = build_rows(code, raw, events)
+    fresh = fresh.set_index("trade_date") if len(fresh) else fresh
+    old = {
+        r["trade_date"]: dict(r)
+        for r in con.execute(
+            f"SELECT trade_date,{','.join(STAMP_COLUMNS)} FROM stock_daily WHERE code=?",
+            (code,))
+    }
+    diffs: list[dict] = []
+    for d, old_row in old.items():
+        if d not in fresh.index:
+            diffs.append({"trade_date": d, "column": "<row>", "old": "present",
+                          "new": "missing"})
+            continue
+        new_row = fresh.loc[d]
+        for col in STAMP_COLUMNS:
+            if col == "as_of":
+                continue
+            a, b = old_row[col], new_row[col]
+            same = (a is None and (b is None or pd.isna(b))) or (
+                a is not None and b is not None and not pd.isna(b)
+                and (abs(float(a) - float(b)) <= atol if isinstance(a, (int, float))
+                     else a == b))
+            if not same:
+                diffs.append({"trade_date": d, "column": col, "old": a, "new": b})
+    for d in fresh.index:
+        if d not in old:
+            diffs.append({"trade_date": d, "column": "<row>", "old": "missing",
+                          "new": "present"})
+    return {"code": code, "status": "ok" if not diffs else "diff",
+            "rows_old": len(old), "rows_fresh": int(len(fresh)), "diffs": diffs[:20]}
+
+
+def restamp_st(
+    codes: list[str],
+    *,
+    db: str | Path = DEFAULT_DB,
+    collector: BaostockCollector | None = None,
+    verify_codes: list[str] | None = None,
+    progress_every: int = 25,
+) -> dict:
+    """只补 ``stock_daily.is_st``：重采轻量 ST 序列，逐行 UPDATE，不动其它列。
+
+    先对 ``verify_codes``（默认 codes 的前 3 只）做全字段一致性校验；有差异立即中止。
+    """
+    con = connect(db)
+    ensure_schema(con)
+    own_collector = collector is None
+    collector = collector or BaostockCollector()
+    verify_codes = list(codes[:3] if verify_codes is None else verify_codes)
+    out = {"verified": [], "updated_rows": 0, "st_rows": 0, "per_stock": [],
+           "failed": [], "aborted": False}
+    try:
+        for code in verify_codes:
+            v = verify_restamp_consistency(code, con, collector)
+            out["verified"].append(v)
+            if v["status"] == "diff":
+                out["aborted"] = True
+                log.error("重采不一致，停止覆盖: %s %s", code, v["diffs"][:3])
+                return out
+        for i, code in enumerate(codes, 1):
+            rng = _code_range(con, code)
+            if rng is None:
+                out["failed"].append({"code": code, "error": "库中无日线"})
+                continue
+            start, end = rng
+            try:
+                flags = _retry_fetch(lambda: collector.st_flags(code, start, end))
+            except Exception as exc:  # noqa: BLE001 - 单股失败不中断
+                out["failed"].append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            # 只更新库中已存在且当日有交易的 (code, trade_date)；停牌行不入库
+            have = {r[0] for r in con.execute(
+                "SELECT trade_date FROM stock_daily WHERE code=?", (code,))}
+            upd = [(int(r[2] == "1") if len(r) > 2 and r[2] != "" else None,
+                    code, r[0])
+                   for r in flags
+                   if r[0] in have and len(r) > 1 and r[1] == "1"]
+            with con:
+                con.executemany(
+                    "UPDATE stock_daily SET is_st=? WHERE code=? AND trade_date=?", upd)
+            st_n = sum(1 for v, _, _ in upd if v == 1)
+            out["updated_rows"] += len(upd)
+            out["st_rows"] += st_n
+            out["per_stock"].append({"code": code, "rows": len(upd), "st_rows": st_n})
+            if i % progress_every == 0:
+                log.info("restamp %d/%d rows=%d st=%d", i, len(codes),
+                         out["updated_rows"], out["st_rows"])
+    finally:
+        if own_collector:
+            collector.close()
+        con.close()
+    return out
+
+
+def restamp_progress(db: str | Path = DEFAULT_DB) -> dict:
+    """is_st 覆盖率：按股票与按日期统计已重采比例。"""
+    con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(stock_daily)")}
+        if "is_st" not in cols:
+            return {"is_st_column": False}
+        total, filled = con.execute(
+            "SELECT COUNT(*), COUNT(is_st) FROM stock_daily").fetchone()
+        full_codes = con.execute(
+            "SELECT COUNT(*) FROM (SELECT code FROM stock_daily GROUP BY code "
+            "HAVING COUNT(is_st) = COUNT(*))").fetchone()[0]
+        all_codes = con.execute(
+            "SELECT COUNT(DISTINCT code) FROM stock_daily").fetchone()[0]
+        full_dates = con.execute(
+            "SELECT COUNT(*) FROM (SELECT trade_date FROM stock_daily GROUP BY trade_date "
+            "HAVING COUNT(is_st) = COUNT(*))").fetchone()[0]
+        all_dates = con.execute(
+            "SELECT COUNT(DISTINCT trade_date) FROM stock_daily").fetchone()[0]
+        st_rows = con.execute("SELECT COUNT(*) FROM stock_daily WHERE is_st = 1").fetchone()[0]
+        return {"is_st_column": True, "rows": total, "rows_filled": filled,
+                "fill_pct": round(filled * 100.0 / total, 2) if total else 0.0,
+                "codes_full": full_codes, "codes": all_codes,
+                "dates_full": full_dates, "dates": all_dates,
+                "st_rows": st_rows}
+    finally:
+        con.close()
+
+
 # ----------------------------------------------------------------- 校验
 def db_stats(db: str | Path = DEFAULT_DB) -> dict:
     con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
@@ -384,6 +554,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--codes", nargs="*", default=None, help="显式指定股票代码")
     ap.add_argument("--throttle", type=float, default=0.0, help="股票间休眠秒数（避开服务端限流）")
     ap.add_argument("--stats-only", action="store_true", help="只打印库统计，不采集")
+    ap.add_argument("--restamp-st", action="store_true",
+                    help="只补 stock_daily.is_st：重采 ST 标记，不改其它列（契约 v0.3）")
+    ap.add_argument("--restamp-codes", nargs="*", default=None,
+                    help="--restamp-st 的股票；省略时用 backfill_state status='done'")
+    ap.add_argument("--restamp-verify", nargs="*", default=None,
+                    help="先做全字段一致性校验的股票（默认前 3 只）")
+    ap.add_argument("--stamp-progress", action="store_true", help="打印 is_st 覆盖率")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -396,6 +573,29 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"stats": db_stats(args.db), "cross_check": cross_check(args.db),
                           "breadth": breadth_check(args.db)}, ensure_ascii=False, indent=2))
         return 0
+
+    if args.stamp_progress:
+        print(json.dumps(restamp_progress(args.db), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.restamp_st:
+        if args.restamp_codes:
+            codes = [schema.normalize_code(c) or c for c in args.restamp_codes]
+        else:
+            con = connect(args.db)
+            ensure_aux(con)
+            codes = sorted(load_done(con))
+            con.close()
+        verify = ([schema.normalize_code(c) or c for c in args.restamp_verify]
+                  if args.restamp_verify else None)
+        # 全区间重采在弱网下易触发服务端超时，放宽 socket 超时
+        rc = BaostockCollector(socket_timeout=60.0)
+        try:
+            res = restamp_st(codes, db=args.db, verify_codes=verify, collector=rc)
+        finally:
+            rc.close()
+        print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+        return 1 if (res["aborted"] or res["failed"]) else 0
 
     collector = BaostockCollector()
     try:

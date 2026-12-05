@@ -115,7 +115,7 @@ class YiyangChuansixian(Signal):
             if counts.get(code, 0) < min_listed:
                 skipped["listed_too_short"] += 1
                 continue
-            if exclude_st and view.is_st(code):
+            if exclude_st and view.is_st(code, trade_date):
                 skipped["st"] += 1
                 continue
 
@@ -236,7 +236,8 @@ class YiyangChuansixian(Signal):
             "min_listed_days": min_listed,
             "min_float_mv": min_mv,
             "max_turnover": max_turnover,
-            "st_source": view.aux.st_source,
+            "st_source": view.aux.source_for(trade_date),
+            "st_snapshot_source": view.aux.st_snapshot_source,
             "scanned": len(window),
             "skipped": skipped,
             "backtest_conclusion": "原文档：不成立（20日跑输基准约1.2pp），本信号保持 draft",

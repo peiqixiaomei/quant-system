@@ -93,7 +93,8 @@ class LongtouShouyin(Signal):
             return [], {
                 "status": "no_data",
                 "reason": "涨停池在窗口内无 limit_type='up' 数据",
-                "st_source": view.aux.st_source,
+                "st_source": view.aux.source_for(trade_date),
+                "st_snapshot_source": view.aux.st_snapshot_source,
                 "industry_source": view.aux.industry_source,
             }
 
@@ -187,7 +188,7 @@ class LongtouShouyin(Signal):
                     skipped["out_of_lookback"] += 1
                     continue
 
-                if exclude_st and view.is_st(code):
+                if exclude_st and view.is_st(code, first_yin.trade_date):
                     skipped["st"] += 1
                     continue
 
@@ -220,7 +221,8 @@ class LongtouShouyin(Signal):
             "max_wait": max_wait,
             "include_limit_down": include_limit_down,
             "exclude_st": exclude_st,
-            "st_source": view.aux.st_source,
+            "st_source": view.aux.source_for(trade_date),
+            "st_snapshot_source": view.aux.st_snapshot_source,
             "industry_source": view.aux.industry_source,
             "pool_codes": len(streaks),
             "skipped": skipped,

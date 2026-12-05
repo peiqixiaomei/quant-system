@@ -195,10 +195,12 @@ class StoreView:
         return {r.trade_date for r in self.pool.rows(start, end)}
 
     # ------------------------------------------------------------ 其它
-    def is_st(self, code: str) -> bool | None:
+    def is_st(self, code: str, date: str | None = None) -> bool | None:
+        """按 view 的决策日 ``date``（默认 ``self.as_of``）查历史 ST，
+        无历史覆盖时降级快照；都无数据返回 None。"""
         if not self.aux.has_st:
             return None
-        return str(code).split(".")[0] in self.aux.st_codes
+        return self.aux.is_st(code, date if date is not None else self.as_of)
 
     def industry_of(self, code: str) -> str | None:
         if not self.aux.has_industry:

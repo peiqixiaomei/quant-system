@@ -136,19 +136,28 @@ def ranges_by_index(dates: list[str], gap_dates: list[str]) -> list[tuple[str, s
 
 # ---------------------------------------------------------------- fetch + write
 
+def ensure_is_st_column(dst: sqlite3.Connection) -> None:
+    """旧库补契约 v0.3 的 ``stock_daily.is_st``（CREATE TABLE IF NOT EXISTS 不补列）。"""
+    cols = {r[1] for r in dst.execute("PRAGMA table_info(stock_daily)")}
+    if "is_st" not in cols:
+        dst.execute("ALTER TABLE stock_daily ADD COLUMN is_st BOOLEAN")
+        dst.commit()
+
+
 def _write_rows(dst: sqlite3.Connection, rows: list[dict], overwrite: bool) -> int:
     if not rows:
         return 0
     sql = ("INSERT OR REPLACE INTO stock_daily"
            "(code,trade_date,open,high,low,close,pre_close,volume,amount,pct_chg,"
-           "turnover,adj_factor,is_limit_up,is_limit_down,as_of)"
-           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+           "turnover,adj_factor,is_limit_up,is_limit_down,is_st,as_of)"
+           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     data = [(
         r["code"], r["trade_date"], r["open"], r["high"], r["low"], r["close"],
         None,                      # pre_close 稍后统一重算
         r.get("volume"), r.get("amount"), None,
         r.get("turnover"), r.get("adj_factor"),
         0, 0,                      # 涨跌停稍后统一重算
+        r.get("is_st"),            # 逐日 ST（v0.3）；源未给则 NULL
         C.cn_as_of(r["trade_date"]),
     ) for r in rows]
     with dst:
@@ -300,6 +309,8 @@ def main(argv=None) -> int:
     dst = S.connect(args.db)
     if not S.has_table(dst, "stock_daily"):
         raise SystemExit("stock_daily not found; run migrate first")
+    if not args.dry_run:
+        ensure_is_st_column(dst)
     run_id = uuid.uuid4().hex[:12]
     t0 = time.time()
 

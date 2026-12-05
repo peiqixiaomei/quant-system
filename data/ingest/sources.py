@@ -118,7 +118,7 @@ def baostock_daily(code: str, start: str, end: str) -> tuple[list[dict], list[st
 
     def call():
         return bs.query_history_k_data_plus(
-            sym, "date,open,high,low,close,volume,amount,turn,pctChg",
+            sym, "date,open,high,low,close,volume,amount,turn,pctChg,isST",
             start_date=start, end_date=end, frequency="d", adjustflag="2")
 
     rs = _retry(call)
@@ -126,7 +126,9 @@ def baostock_daily(code: str, start: str, end: str) -> tuple[list[dict], list[st
         raise SourceError(f"baostock {code}: {rs.error_msg}")
     out, suspended = [], []
     while rs.next():
-        d, o, h, l, cl, v, amt, turn, pct = rs.get_row_data()
+        row = rs.get_row_data()
+        d, o, h, l, cl, v, amt, turn, pct = row[:9]
+        is_st = row[9] if len(row) > 9 else ""
         if not cl:
             continue
         if not v or float(v) == 0:
@@ -139,6 +141,8 @@ def baostock_daily(code: str, start: str, end: str) -> tuple[list[dict], list[st
             "amount": float(amt) if amt else None,
             "turnover": float(turn) if turn else None,
             "adj_factor": None,
+            # 逐日 ST（v0.3）；空串表示源未给，落 NULL 不臆造
+            "is_st": None if is_st in (None, "") else int(is_st == "1"),
         })
     return out, suspended
 

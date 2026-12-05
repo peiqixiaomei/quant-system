@@ -217,6 +217,20 @@ class BaostockCollector(BaseCollector):
             label=f"adjust:{code}:{start}:{end}",
         )
 
+    def st_flags(self, code: str, start: str, end: str) -> list[list[str]]:
+        """单股逐日 ST 标记（轻量：只取 date,tradestatus,isST）。
+
+        回填补 ``is_st`` 列专用：不拉价格，避免复权基准随新除权事件漂移，
+        因此重采结果与库中其它字段天然无冲突。返回列：date, tradestatus, isST。
+        """
+        return self._rows(
+            lambda: self.bs.query_history_k_data_plus(
+                _bs_code(code), "date,tradestatus,isST",
+                start_date=start, end_date=end, frequency="d", adjustflag="2",
+            ),
+            label=f"st:{code}:{start}:{end}",
+        )
+
     # ------------------------------------------------------------- 日线
     def _stock_daily(self, date: str) -> pd.DataFrame:
         d = _normalize_date(date)
@@ -260,6 +274,7 @@ class BaostockCollector(BaseCollector):
                     "adj_factor": None,
                     "is_limit_up": int(schema.is_at_limit(close, pre, ratio, up=True)) if close and pre else None,
                     "is_limit_down": int(schema.is_at_limit(close, pre, ratio, up=False)) if close and pre else None,
+                    "is_st": int(is_st),
                 })
         if failures and not rows:
             raise SourceUnavailable(f"baostock 日线全部失败（{failures} 只）")

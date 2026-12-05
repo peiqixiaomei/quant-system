@@ -110,6 +110,8 @@ class AkShareCollector(BaseCollector):
         ]
         df["is_limit_up"] = [x[0] for x in limits]
         df["is_limit_down"] = [x[1] for x in limits]
+        # 逐日 ST（v0.3）：快照源只有名称，按名称判 ST；缺失不写 1
+        df["is_st"] = [int("ST" in str(n).upper()) for n in df["name"]]
         # 新浪快照未复权、无换手率/复权因子：留 NULL，不补 0
         df["turnover"] = None
         df["adj_factor"] = None
