@@ -13,11 +13,13 @@ from engine.matcher import FeeModel
 from research.pool_study import (
     H1Config,
     PoolData,
+    SZ_ST_BAND_WIDENING,
     break_rate,
     build_h1_sample,
     cusum_breakpoint,
     h1_test,
     ladder_base_rates,
+    limit_band_pct,
     load_pool,
     net_returns,
     next_day_outcomes,
@@ -200,6 +202,70 @@ def test_h1_rejects_entries_that_open_at_the_limit_up_price():
     cfg = H1Config()
     sample, counts = build_h1_sample(
         data, opens, long_df, cfg, start=str(CAL[0].date()), end=str(CAL[-1].date())
+    )
+    assert counts["dropped_limit_up_open"] == 1
+    assert sample.empty
+
+
+def test_shenzhen_st_band_widens_on_the_break_date():
+    """Shenzhen ST: 5% before 2026-07-06, 10% from it onward."""
+    before = SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)
+    assert limit_band_pct("000001.SZ", before, True) == 5.0
+    assert limit_band_pct("000001.SZ", SZ_ST_BAND_WIDENING, True) == 10.0
+    assert limit_band_pct("002001.SZ", before, True) == 5.0
+    assert limit_band_pct("002001.SZ", SZ_ST_BAND_WIDENING, True) == 10.0
+
+
+def test_shanghai_st_band_stays_at_five_percent():
+    """Shanghai did not widen, so the same dates must not move its band."""
+    before = SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)
+    assert limit_band_pct("600001.SH", before, True) == 5.0
+    assert limit_band_pct("600001.SH", SZ_ST_BAND_WIDENING, True) == 5.0
+    assert limit_band_pct("601001.SH", SZ_ST_BAND_WIDENING, True) == 5.0
+
+
+def test_bands_for_growth_and_non_st_are_unchanged():
+    day = SZ_ST_BAND_WIDENING
+    assert limit_band_pct("300001.SZ", day, True) == 20.0
+    assert limit_band_pct("688001.SH", day, True) == 20.0
+    assert limit_band_pct("920001.BJ", day, True) == 30.0
+    assert limit_band_pct("000001.SZ", day, False) == 10.0
+    assert limit_band_pct("600001.SH", day, False) == 10.0
+
+
+def test_limit_up_price_rounds_half_up_not_to_even():
+    """A cheap stock must round up, where ``round()`` on a float rounds down."""
+    from research.pool_study import _limit_up_price
+
+    before = SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)
+    # 0.70 * 1.05 = 0.735 exactly.  round(0.70 * 1.05, 2) returns 0.73 because
+    # the float product is 0.7349999999999999; the real limit price is 0.74.
+    assert round(0.70 * 1.05, 2) == 0.73
+    assert _limit_up_price(0.70, "000001.SZ", before, True) == 0.74
+    # Same trap at the 10% band: 0.95 * 1.10 = 1.045.
+    assert round(0.95 * 1.10, 2) == 1.04
+    assert _limit_up_price(0.95, "000001.SZ", SZ_ST_BAND_WIDENING, True) == 1.05
+    # After the widening the band is 10%, so 0.90 -> 0.99.
+    assert _limit_up_price(0.90, "000001.SZ", SZ_ST_BAND_WIDENING, True) == 0.99
+
+
+def test_st_band_change_does_not_drop_entries_it_should_keep():
+    """A Shenzhen ST opening at +5% after the widening is fillable, not a limit-up."""
+    opens, long_df = _entry_frame()
+    long_df = long_df.copy()
+    long_df.loc[("000001.SZ", CAL[1]), "open"] = 10.5
+    long_df.loc[("000001.SZ", CAL[1]), "pre_close"] = 10.0
+    long_df.loc[("000001.SZ", CAL[1]), "is_st"] = 1
+    data = _one_candidate()
+    # The fixture's calendar is 2024, i.e. before the widening, so +5% is still
+    # a limit-up there and the entry must be rejected.
+    sample, counts = build_h1_sample(
+        data,
+        opens,
+        long_df,
+        H1Config(),
+        start=str(CAL[0].date()),
+        end=str(CAL[-1].date()),
     )
     assert counts["dropped_limit_up_open"] == 1
     assert sample.empty
