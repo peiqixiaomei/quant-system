@@ -1,61 +1,401 @@
 openapi: 3.0.3
 info:
   title: Quant System API
-  version: 0.3.0
-  description: 量化系统对外 API 骨架（B5 维护）。研究信号一律标注不可执行。
+  version: 0.4.0
+  description: |
+    量化系统对外 API 契约（B5 维护）。研究信号一律标注不可执行。
+
+    v0.4 把 v0.3 的占位响应补成可校验的 schema：响应结构与 `backend/app/` 的实际
+    返回逐字段对齐（来源见各 schema 的 description）。凡后端未返回的字段，本契约不声明。
 servers:
   - url: http://127.0.0.1:8000
+
 paths:
   /health:
     get:
       summary: 健康检查
-      responses: { '200': { description: ok } }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
   /market/daily:
     get:
       summary: 个股/指数日线
       parameters:
-        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: true, schema: { type: string }, description: 股票代码，如 600000.SH }
         - { name: start, in: query, schema: { type: string, format: date } }
         - { name: end, in: query, schema: { type: string, format: date } }
-      responses: { '200': { description: 日线列表 } }
+      responses:
+        '200':
+          description: 日线列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DailyResponse' }
+        '404': { description: 该代码无数据 }
+
   /market/breadth:
     get:
       summary: 涨跌分布（11 档，合计=样本数）
-      parameters: [{ name: date, in: query, schema: { type: string, format: date } }]
-      responses: { '200': { description: 分布 } }
+      parameters:
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: 分布
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Breadth' }
+        '404': { description: 该日无数据 }
+
   /signals:
     get:
       summary: 信号列表（含 disclaimer/status）
-      responses: { '200': { description: 信号列表 } }
+      responses:
+        '200':
+          description: 信号列表（裸数组）
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Signal' }
+
   /signals/{id}/run:
     post:
-      summary: 运行信号（指定日期/股票池）
-      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { '200': { description: 信号结果 } }
-  /backtest/runs:
-    post:
-      summary: 建回测（参数+数据版本快照，防未来函数）
-      responses: { '200': { description: 回测运行 } }
-  /backtest/runs/{runId}:
-    get:
-      summary: 回测结果与绩效（年化/夏普/回撤/胜率）
-      parameters: [{ name: runId, in: path, required: true, schema: { type: string } }]
-      responses: { '200': { description: 绩效 } }
-  /paper/accounts/{id}/orders:
-    get:
-      summary: 模拟盘委托/成交/持仓
-      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { '200': { description: 账户明细 } }
+      summary: 运行信号（指定日期/参数覆盖）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignalRunRequest' }
+      responses:
+        '200':
+          description: 信号结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignalRunResponse' }
+        '404': { description: 未知信号 }
+        '422': { description: 信号执行错误或参数非法 }
+
   /alerts:
     get:
       summary: 收盘后批量预警结果
-      responses: { '200': { description: 预警列表 } }
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date } }
+        - { name: start, in: query, schema: { type: string, format: date } }
+        - { name: end, in: query, schema: { type: string, format: date } }
+        - { name: rule_id, in: query, schema: { type: string } }
+        - { name: symbol, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000 } }
+      responses:
+        '200':
+          description: 预警列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlertList' }
+        '422': { description: 日期格式非法 }
+
+  /backtest/runs:
+    post:
+      summary: 建回测（参数+数据版本快照，防未来函数）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BacktestRunRequest' }
+      responses:
+        '200':
+          description: 回测运行
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BacktestRun' }
+
+  /backtest/runs/{runId}:
+    get:
+      summary: 回测结果与绩效（年化/夏普/回撤/胜率）
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 绩效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BacktestRun' }
+        '404': { description: 未知 run }
+
+  /paper/accounts/{id}/orders:
+    get:
+      summary: 模拟盘委托/成交/持仓
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 账户明细
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaperAccountDetail' }
+        '404': { description: 未知账户 }
+
 components:
   schemas:
+    Health:
+      type: object
+      description: backend/app/db.py `health()`
+      required: [status, db, backend, stock_daily_rows, source, source_db, tables]
+      properties:
+        status: { type: string, enum: [ok] }
+        db: { type: string, description: 后端实际读取的库路径 }
+        backend: { type: string, enum: [duckdb, sqlite] }
+        stock_daily_rows: { type: integer }
+        source: { type: string }
+        source_db: { type: string }
+        tables:
+          type: object
+          additionalProperties: { type: integer }
+
+    DailyRow:
+      type: object
+      description: backend/app/db.py `DAILY_COLS`（`daily()` 实际返回的列）
+      required: [code, trade_date]
+      properties:
+        code: { type: string }
+        trade_date: { type: string, format: date }
+        open: { type: number, nullable: true, description: 前复权，全精度浮点，非两位小数 }
+        high: { type: number, nullable: true }
+        low: { type: number, nullable: true }
+        close: { type: number, nullable: true }
+        pre_close: { type: number, nullable: true }
+        pct_chg: { type: number, nullable: true, description: 单位 %，如 -1.23 }
+        volume: { type: integer, nullable: true, description: 股 }
+        amount: { type: number, nullable: true, description: 元 }
+        is_st:
+          type: boolean
+          nullable: true
+          description: v0.3 起的逐日历史标记；旧库无此列时后端以 NULL 兜底
+
+    DailyResponse:
+      type: object
+      required: [code, count, source, rows]
+      properties:
+        code: { type: string }
+        count: { type: integer }
+        source: { type: string }
+        rows:
+          type: array
+          items: { $ref: '#/components/schemas/DailyRow' }
+
+    Breadth:
+      type: object
+      description: |
+        两套口径并存，互不影响：
+        - `buckets`：11 档，左闭右开，合计 === sample。
+        - `up_count`/`down_count`/`flat_count`：真实涨跌家数（pct_chg >0 / <0 / =0），
+          合计 === sample；`null_count` 是 pct_chg IS NULL 的行数，不计入 sample。
+      required:
+        [date, sample, source, buckets, sum_matches_sample,
+         up_count, down_count, flat_count, null_count]
+      properties:
+        date: { type: string, format: date }
+        sample: { type: integer, description: pct_chg 非 NULL 的样本数 }
+        source: { type: string }
+        buckets:
+          type: object
+          description: 11 档计数，键为档位标签（<=-10 / -10~-7 / ... / >=10）
+          additionalProperties: { type: integer }
+        sum_matches_sample:
+          type: boolean
+          description: buckets 合计是否等于 sample；false 表示后端自洽检查失败
+        up_count: { type: integer }
+        down_count: { type: integer }
+        flat_count: { type: integer }
+        null_count: { type: integer }
+
+    ParamSpec:
+      type: object
+      description: signals/base.py 的参数声明
+      required: [type]
+      properties:
+        type: { type: string, enum: [int, float, bool, str] }
+        default: {}
+        min: { type: number }
+        max: { type: number }
+        choices:
+          type: array
+          items: { type: string }
+
     Signal:
       type: object
+      description: |
+        `GET /signals` 的实际返回字段（backend/app/signals_api.py `_LIST_FIELDS`）。
+        信号声明里另有 `inputs` / `as_of_rule` / `output` / `sample_gate`，
+        但列表接口**不返回**它们，因此本 schema 不声明——声明了就是契约骗人。
+      required: [id, name, status, version, params, disclaimer]
       properties:
         id: { type: string }
         name: { type: string }
         status: { type: string, enum: [draft, backtested, retired] }
+        version: { type: string, description: semver }
+        params:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/ParamSpec' }
+        disclaimer: { type: string, description: 固定文案「研究参考 · 不可执行 · 未回测」 }
+
+    SignalRunRequest:
+      type: object
+      required: [date]
+      properties:
+        date: { type: string, format: date, description: as-of 交易日 }
+        params:
+          type: object
+          description: 参数覆盖，键须存在于该信号的 params 声明
+          additionalProperties: true
+
+    SignalRunHit:
+      type: object
+      description: signals/base.py `SignalResult.to_dict()`
+      required: [code, trade_date, direction, score, reason]
+      properties:
+        code: { type: string }
+        trade_date: { type: string, format: date }
+        direction: { type: integer, enum: [-1, 0, 1] }
+        score: { type: number, nullable: true }
+        reason: { type: string, description: 命中说明，前端原样完整展示 }
+
+    SignalRunResponse:
+      type: object
+      description: signals/base.py `RunResult.to_dict()`
+      required:
+        [signal_id, signal_version, trade_date, status, disclaimer, params, count, results, meta]
+      properties:
+        signal_id: { type: string }
+        signal_version: { type: string }
+        trade_date: { type: string, format: date }
+        status:
+          type: string
+          description: ok / no_data / data_unavailable 等；非 ok 时 meta 必须带原因
         disclaimer: { type: string }
+        params: { type: object, additionalProperties: true }
+        count: { type: integer }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/SignalRunHit' }
+        meta:
+          type: object
+          additionalProperties: true
+          description: no_data 含 reason；data_unavailable 含 error
+
+    Alert:
+      type: object
+      description: |
+        alerts/schema.sql 的 `alert` 表行（backend/app/alerts_api.py 反序列化后）。
+        `severity` 取值域是 alerts/base.py 的 SEVERITIES，不是 events.md v0.1 里的
+        info|warning|critical——后者已在 events.md v0.2 更正。
+      required:
+        [alert_id, rule_id, rule_version, trade_date, symbol, severity,
+         evidence_key, reason, evidence, params, disclaimer]
+      properties:
+        alert_id: { type: string, description: uuid5(rule_id|trade_date|symbol|evidence_key) }
+        rule_id: { type: string }
+        rule_version: { type: string }
+        trade_date: { type: string, format: date }
+        symbol: { type: string, description: 个股代码；市场级规则为 MARKET }
+        severity: { type: string, enum: [info, low, medium, high] }
+        evidence_key: { type: string }
+        reason: { type: string }
+        evidence: { type: object, additionalProperties: true }
+        params: { type: object, additionalProperties: true }
+        disclaimer: { type: string }
+
+    AlertList:
+      type: object
+      required: [count, source, store, disclaimer, alerts]
+      properties:
+        count: { type: integer }
+        source:
+          type: string
+          enum: [db, missing]
+          description: missing 表示预警库不存在（尚未跑过批量），不是错误
+        store: { type: string }
+        disclaimer: { type: string }
+        alerts:
+          type: array
+          items: { $ref: '#/components/schemas/Alert' }
+
+    BacktestRunRequest:
+      type: object
+      required: [signal_id, data_version, metrics]
+      properties:
+        signal_id: { type: string }
+        params: { type: object, additionalProperties: true }
+        data_version: { type: string, description: DataStore.version 的 sha256 等数据指纹 }
+        metrics:
+          type: object
+          additionalProperties: true
+          description: engine.report run.json 的 metrics 字段
+
+    BacktestRun:
+      type: object
+      required: [run_id, signal_id, params, data_version, metrics, created_at]
+      properties:
+        run_id: { type: string }
+        signal_id: { type: string }
+        params: { type: object, additionalProperties: true }
+        data_version: { type: string }
+        metrics: { type: object, additionalProperties: true }
+        created_at: { type: string }
+
+    PaperAccount:
+      type: object
+      required: [account_id, name, cash, created_at]
+      properties:
+        account_id: { type: string }
+        name: { type: string }
+        cash: { type: number, description: 当前现金，按分取整 }
+        created_at: { type: string }
+
+    PaperOrder:
+      type: object
+      description: |
+        paper/ledger.py 的委托行。语义随状态变化：
+        `pending` 时 price 是委托价、trade_date 是委托日；
+        `filled` 时 price 是成交价、trade_date 是成交日、qty 是实际成交量。
+        `trades` 是 `orders` 中 status=filled 的子集，不是另一张表。
+      required:
+        [order_id, account_id, code, side, qty, price, status, trade_date, created_at]
+      properties:
+        order_id: { type: string }
+        account_id: { type: string }
+        code: { type: string }
+        side: { type: string, enum: [buy, sell] }
+        qty: { type: integer }
+        price: { type: number, description: 全精度成交价，不四舍五入到分 }
+        status: { type: string, description: pending / filled / rejected }
+        trade_date: { type: string, format: date }
+        created_at: { type: string }
+
+    PaperPosition:
+      type: object
+      required: [account_id, code, qty, avg_cost]
+      properties:
+        account_id: { type: string }
+        code: { type: string }
+        qty: { type: integer }
+        avg_cost: { type: number }
+
+    PaperAccountDetail:
+      type: object
+      required: [account, orders, trades, positions]
+      properties:
+        account: { $ref: '#/components/schemas/PaperAccount' }
+        orders:
+          type: array
+          items: { $ref: '#/components/schemas/PaperOrder' }
+        trades:
+          type: array
+          items: { $ref: '#/components/schemas/PaperOrder' }
+        positions:
+          type: array
+          items: { $ref: '#/components/schemas/PaperPosition' }

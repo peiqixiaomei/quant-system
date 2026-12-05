@@ -1,4 +1,4 @@
-# 数据字典 v0.2（B1 维护，全仓消费）
+# 数据字典 v0.4（B1 维护，全仓消费）
 
 > 约定：日期统一 `trade_date`（YYYY-MM-DD）；金额单位「元」；量单位「股/手」注明；缺失显示「—」不补 0；每表必须有 `as_of`（数据可得时点）用于防未来函数。
 
@@ -86,7 +86,22 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G11 | ~~`stock_meta.is_st` 只有当前快照，无历史 ST 起止日期~~ **v0.3 已修复** | `stock_daily.is_st` 逐日标记（Baostock `isST`），信号优先读它；`stock_meta.is_st` 降级为「最新状态」辅助字段 | 回测不再有 ST 前视偏差 |
 | G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
 
+| G13 | `paper_order` 只有一列 `price`/`qty`/`trade_date`，成交后原地改写，委托价与委托日丢失 | 现状按「pending 存委托值、filled 存成交值」使用；费用不落库，按 `FeeModel` 从成交额重算 | 无法回答「这单滑了多少」「委托日到成交日隔几天」；要保留需新增 `fill_price/fill_qty/fill_date/fee` 列（DDL 变更，待 owner 定） |
+
 ## 版本变更
+
+### v0.4（2026-12-05）
+- `openapi.yaml` 从占位补成可校验 schema：`Health` / `DailyRow` / `Breadth` / `Signal` /
+  `SignalRunRequest` / `SignalRunResponse` / `Alert` / `AlertList` / `BacktestRun` /
+  `PaperAccountDetail` 等，逐字段对齐 `backend/app/` 实际返回。
+- `Signal` schema 补齐 `version` / `params`（`GET /signals` 实际返回），并**明确不声明**
+  `inputs` / `as_of_rule` / `output` / `sample_gate`——列表接口不返回，声明了就是契约骗人。
+- `Breadth` 补齐 `up_count` / `down_count` / `flat_count` / `null_count`（真实涨跌家数）。
+- `Alert` 补齐 `alert` 表结构；`severity` 取值域为 `info|low|medium|high`。
+- `events.md` 升 v0.2：`alert.triggered.severity` 由 `info|warning|critical` 更正为
+  `info|low|medium|high`（v0.1 的取值域从未被任何实现产出）。
+- 新增缺口 G13（`paper_order` 一列两义）。
+- 无 DDL 改动，向后兼容。
 
 ### v0.3（2026-12-05）
 - `stock_daily` 新增 `is_st BOOLEAN` 列：逐日历史 ST 标记，来源 Baostock 日线响应的 `isST` 字段。
