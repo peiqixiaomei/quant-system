@@ -46,7 +46,9 @@ def test_board_and_limit_ratio():
     assert schema.board_of("920000.BJ") == "bj"
     assert schema.board_of("600000.SH") == "main"
     assert schema.limit_ratio("600000.SH") == 10.0
-    assert schema.limit_ratio("600000.SH", "*ST浦发") == 5.0
+    # 沪深主板 ST 同断点：不传日期按最新规则 10%，断点前 5%
+    assert schema.limit_ratio("600000.SH", "*ST浦发") == 10.0
+    assert schema.limit_ratio("600000.SH", "*ST浦发", trade_date="2026-07-03") == 5.0
     # 创业板 ST 仍按 20%
     assert schema.limit_ratio("300001.SZ", "*ST特锐") == 20.0
     assert schema.limit_ratio("920000.BJ") == 30.0
@@ -283,10 +285,10 @@ def test_baostock_uses_isST_from_response_for_limit_ratio(monkeypatch):
     """注入股票池时没有 name，ST 判定必须走日线响应里的 isST 字段。"""
     collector = BaostockCollector(universe_codes=["600000.SH"])
     monkeypatch.setattr(collector, "is_trade_date", lambda d: True)
-    # 主板 ST 涨停 5%：10.00 -> 10.50
+    # 主板 ST 2026-07-06 起涨停 10%：10.00 -> 11.00
     def fake_rows(factory, *, label):
-        return [["2026-12-04", "sh.600000", "10.50", "10.50", "10.50", "10.50",
-                 "10.00", "100", "1050", "1.0", "5.0", "1", "1"]]
+        return [["2026-12-04", "sh.600000", "11.00", "11.00", "11.00", "11.00",
+                 "10.00", "100", "1100", "1.0", "10.0", "1", "1"]]
     monkeypatch.setattr(collector, "_rows", fake_rows)
     row = collector.fetch("stock_daily", "2026-12-04").iloc[0]
     assert row["is_limit_up"] == 1

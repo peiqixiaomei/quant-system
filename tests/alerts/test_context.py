@@ -22,7 +22,7 @@ def test_limit_rate_by_board():
     assert limit_rate("301001.SZ", False) == 0.20
     assert limit_rate("688001.SH", False) == 0.20
     assert limit_rate("830001.BJ", False) == 0.30
-    assert limit_rate("600000.SH", True) == 0.05
+    assert limit_rate("600000.SH", True) == 0.10  # 不传日期按最新规则
 
 
 def test_limit_rate_sz_main_st_date_breakpoint():
@@ -32,9 +32,10 @@ def test_limit_rate_sz_main_st_date_breakpoint():
     assert limit_rate("000001.SZ", True) == 0.10  # 默认按最新规则
 
 
-def test_limit_rate_sh_main_st_unchanged_across_breakpoint():
+def test_limit_rate_sh_main_st_band_switches_at_break_date():
+    # 沪市主板 ST 与深市同断点：2026-07-06 由 5% 放宽到 10%
     assert limit_rate("600000.SH", True, "2026-07-03") == 0.05
-    assert limit_rate("600000.SH", True, "2026-07-06") == 0.05
+    assert limit_rate("600000.SH", True, "2026-07-06") == 0.10
 
 
 def test_limit_up_price_uses_bar_trade_date():

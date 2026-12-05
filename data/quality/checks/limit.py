@@ -16,15 +16,16 @@
 4. **band 模型过期**（WARN/ERROR）：主板 ST 的价格实际遵守 10% 上限，而代码按
    ``is_st`` 推算成 5%。**只报口径过期，绝不改 is_st、不改任何数据。**
 
-   ``ST_BAND_WIDEN_DATE = "2026-07-06"`` 起深市主板 ST 的涨跌幅限制由 5% 放宽到
-   10%（价格上限在该日切换，两个独立数据源同时验证：日线 high 与
+   ``ST_BAND_WIDEN_DATE = "2026-07-06"`` 起沪深主板 ST 的涨跌幅限制同断点由 5%
+   放宽到 10%（价格上限在该日切换，两个独立数据源同时验证：日线 high 与
    ``limit_up_pool`` 的触板口径）。canonical 数据与 ``is_st`` 本身是对的，错的是
    把 band 硬编码成 ``ST → 5%`` 的模型，因此 ``is_limit_up`` / ``is_limit_down``
    在该日之后被系统性错标。
 
-   判定：候选为**深市**主板（``.SZ``、非 300/301/302）、``is_st=1``、``adj_factor=1.0``、
-   非停牌、``pre_close>0`` 的行。沪市不参与：canonical 里 SH 仅 5 个码、``is_st=1``
-   的行数为 0，没有沪市 ST 证据，按 10% 期望判会造出无法证伪的 finding。
+   判定：候选为**沪深**主板（非 300/301/302、688/689、BJ）、``is_st=1``、
+   ``adj_factor=1.0``、非停牌、``pre_close>0`` 的行。沪市实测断点前越过 5% 上限
+   0 行、断点后约 150 行（2026-12-06 只读快照 151 行 / 17 码，随回填漂移），
+   收盘精确封 ±10% 限价 36 行 / 10 码，与深市同向。
    若 ``high > 5% 限价 + tol`` 且 ``high <= 10% 限价 + tol``，该行证明当日限制
    >5% 且 ≤10% → ``band_model_stale``（WARN）；若 ``high > 10% 限价 + tol`` →
    ``band_model_impossible``（ERROR，说明 ST 身份与价格带宽真的不符，例如 ST 却在
@@ -79,21 +80,22 @@ _CANDIDATE = (
 _COLS = ("code", "trade_date", "open", "high", "low", "close", "pre_close",
          "pct_chg", "is_st", "is_limit_up", "is_limit_down")
 
-# 深市主板 ST 涨跌幅限制由 5% 放宽到 10% 的断点日（单日切换）。
+# 沪深主板 ST 涨跌幅限制由 5% 放宽到 10% 的断点日（单日切换，两所同步）。
 # 依据：价格上限在该日切换，日线 high 与 limit_up_pool 的触板口径两个独立数据源
-# 同时验证——前段停在 ~5%，后段出现 5.5%~10%。
+# 同时验证——前段停在 ~5%，后段出现 5.5%~10%；沪市断点前越 5% 上限 0 行、
+# 断点后约 150 行，收盘精确封 ±10% 限价 36 行 / 10 码（2026-12-06 快照，随回填漂移）。
 ST_BAND_WIDEN_DATE = "2026-07-06"
 
-# band_model_stale 的候选范围：**仅深市**主板（非创业板/科创板）ST、未复权、非停牌。
-# 沪市不参与：canonical 里 SH 仅 5 个码、is_st=1 的行数为 0，没有任何沪市 ST 证据，
-# 按 10% 期望去判会造出无法证伪的 finding。
+# band_model_stale 的候选范围：**沪深**主板（非创业板/科创板/北交所）ST、未复权、非停牌。
+# 沪市主板 ST 实测同样在 2026-07-06 切换（断点前越 5% 上限 0 行、断点后约 150 行），
+# 与深市同断点，故一并纳入。
 # high > pre_close*1.03 只是安全下界（5% 限价 + 至少 1 tick 容差必然高于 1.03 倍），
 # 真正的判定在 Python 里用 Decimal 限价做。
 _MAIN_BOARD_ST = (
     f"{not_suspended_sql()} AND pre_close > 0 AND high IS NOT NULL "
     f"AND COALESCE(is_st,0)=1 AND adj_factor = 1.0 "
-    f"AND substr(code,8,2) = 'SZ' "
-    f"AND substr(code,1,3) NOT IN ('300','301','302') "
+    f"AND substr(code,1,3) NOT IN ('300','301','302','688','689') "
+    f"AND substr(code,8,2) != 'BJ' "
     f"AND high > pre_close * 1.03"
 )
 
@@ -112,8 +114,8 @@ def _where(ctx: Context) -> tuple[str, tuple]:
 def _band(code: str, is_st: bool, trade_date: str | None = None) -> float:
     """板别涨跌幅上限（%）。口径唯一来源：``data.limits.limit_band_pct``。
 
-    日期感知：深市主板 ST 自 ``ST_BAND_WIDEN_DATE`` 起由 5% 放宽到 10%。
-    ``trade_date=None`` 按最新口径（深市主板 ST 取 10%）。
+    日期感知：沪深主板 ST 自 ``ST_BAND_WIDEN_DATE`` 起同断点由 5% 放宽到 10%。
+    ``trade_date=None`` 按最新口径（主板 ST 取 10%）。
     """
     return limit_band_pct(code, is_st, trade_date)
 
@@ -397,7 +399,7 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="pct_beyond_st_band_delist_period", severity="INFO",
             entity="st",
-            message=(f"{len(delist_ok)} 行 ST 股票涨跌幅越过 5% 上限，"
+            message=(f"{len(delist_ok)} 行 ST 股票涨跌幅越过板别上限，"
                      "但已按 --delist-period-file 声明为退市整理期（10% 限价属正常）"),
             impact=_impact(delist_ok),
             samples=[dict(r) for r in delist_ok[: ctx.samples]],
@@ -417,7 +419,7 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="pct_beyond_st_band", severity="WARN",
             entity="st",
-            message=(f"{len(beyond_st)} 行 ST 股票涨跌幅越过 5% 上限（{tail}）"),
+            message=(f"{len(beyond_st)} 行 ST 股票涨跌幅越过板别上限（{tail}）"),
             impact=_impact(beyond_st),
             samples=[dict(r) for r in beyond_st[: ctx.samples]],
             note=("退市整理期按 10% 限价，is_st 标记仍为 1，不能直接判为脏数据；"
@@ -456,7 +458,7 @@ def run(con, ctx: Context) -> CheckResult:
             entity="st_main_board",
             message=(f"{len(stale)} 行（{imp['codes']} 码）主板 ST 价格越过 5% 上限但"
                      f"未越过 10% 上限：按 ST 推算应为 5%，实际价格遵守 10% 上限，"
-                     f"疑似 band 模型过期（{ST_BAND_WIDEN_DATE} 起深市主板 ST 放宽到 10%）。"
+                     f"疑似 band 模型过期（{ST_BAND_WIDEN_DATE} 起沪深主板 ST 同断点放宽到 10%）。"
                      f"另有 {stale_collapsed_codes} 码越界行数 <5 已折叠仅计数"
                      f"（共 {stale_collapsed_rows} 行）；"
                      f"样本给出 {len(samples)}/{total_codes} 码"

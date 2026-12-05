@@ -218,12 +218,12 @@ def test_shenzhen_st_band_widens_on_the_break_date():
     assert limit_band_pct("002001.SZ", True, SZ_ST_BAND_WIDENING.date()) == 10.0
 
 
-def test_shanghai_st_band_stays_at_five_percent():
-    """Shanghai did not widen, so the same dates must not move its band."""
+def test_shanghai_st_band_widens_on_the_same_break_date():
+    """Shanghai main-board ST shares the same break date as Shenzhen."""
     before = (SZ_ST_BAND_WIDENING - pd.Timedelta(days=3)).date()
     assert limit_band_pct("600001.SH", True, before) == 5.0
-    assert limit_band_pct("600001.SH", True, SZ_ST_BAND_WIDENING.date()) == 5.0
-    assert limit_band_pct("601001.SH", True, SZ_ST_BAND_WIDENING.date()) == 5.0
+    assert limit_band_pct("600001.SH", True, SZ_ST_BAND_WIDENING.date()) == 10.0
+    assert limit_band_pct("601001.SH", True, SZ_ST_BAND_WIDENING.date()) == 10.0
 
 
 def test_bands_for_growth_and_non_st_are_unchanged():

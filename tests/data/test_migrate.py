@@ -45,7 +45,7 @@ def test_board_of(code, board):
 
 @pytest.mark.parametrize("code,is_st,band", [
     ("600000.SH", False, 10.0),
-    ("600000.SH", True, 5.0),      # 主板 ST 5%
+    ("600000.SH", True, 10.0),     # 主板 ST 不传日期按最新规则 10%
     ("300750.SZ", True, 20.0),     # 创业板 ST 仍 20%
     ("688001.SH", False, 20.0),
     ("920000.BJ", False, 30.0),

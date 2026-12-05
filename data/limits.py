@@ -8,23 +8,25 @@
 - 科创板（688/689）、创业板（300/301/302）：20%
 - 北交所（.BJ 后缀，或 4/8/92 前缀）：30%
 - 主板非 ST：10%
-- 主板 ST：沪市 5%；深市按日期断点，见下
+- 主板 ST：沪深同断点，``trade_date < ST_BAND_WIDEN_DATE`` 取 5%，否则 10%
 
-深市主板 ST 断点（``ST_BAND_WIDEN_DATE = "2026-07-06"``）
--------------------------------------------------------
+沪深主板 ST 断点（``ST_BAND_WIDEN_DATE = "2026-07-06"``）
+--------------------------------------------------------
 依据 canonical（只读统计，2026-12 实测）：
 
-- 该日之前：深市主板 ST 共 70,736 行，越过 5% 上限的 0 行，封在 5% 上限的 7,150 行。
-- 该日及之后：深市主板 ST 共 7,680 行，越过 5% 上限 943 行，越过 10% 上限 0 行，
+- 深市主板 ST 该日之前 70,736 行、越过 5% 上限 0 行，封在 5% 上限 7,150 行；
+  该日及之后 7,680 行、越过 5% 上限 943 行、越过 10% 上限 0 行，
   精确封在 ±10% 限价的 143（涨停）+ 116（跌停）行。
-- 第二数据源 ``limit_up_pool`` 的 ``kind='up'`` 同样断在该日。
+- 沪市主板 ST（``substr(code,8,2)='SH'``、``is_st=1``、``adj_factor=1.0``、
+  ``pre_close>=5``）：断点前越过 5% 上限 0 行；断点后越过 5% 上限约 150 行
+  （2026-12-06 只读快照实测 151 行 / 17 码，随回填推进漂移），收盘精确封
+  ±10% 限价 36 行 / 10 码。沪市主板 ST 实际共 69 码（回填中，仍在增长）。
+- 第二数据源 ``limit_up_pool`` 的 ``kind='up'`` 同样断在该日，沪深同向。
 
-因此 ``trade_date >= 2026-07-06`` 的深市主板 ST 按 10%，之前按 5%。
+因此沪深主板 ST 一律按断点：``trade_date >= 2026-07-06`` 取 10%，之前取 5%。
+此前「沪市恒 5%」的判断依据（SH 只有 5 个码、``is_st=1`` 行数为 0）实测不成立。
 
-**只对深市生效。** 沪市主板 ST 保持 5%：canonical 里沪市只有 5 个码、``is_st=1``
-的行数为 0，无任何证据可推断沪市同步放宽，不能臆测。
-
-``trade_date=None`` 按最新规则（深市主板 ST 取 10%），即「时点未知时的最新口径」。
+``trade_date=None`` 按最新规则（主板 ST 取 10%），即「时点未知时的最新口径」。
 """
 from __future__ import annotations
 
@@ -63,20 +65,6 @@ def board_of(code: str) -> str:
     return "main"
 
 
-def _market_of(code: str) -> str:
-    """交易所：SH / SZ / BJ / ''（未知）。用于判断「深市」而不依赖调用方传市场。"""
-    digits, suffix = _split_code(code)
-    if suffix in ("SH", "SZ", "BJ"):
-        return suffix
-    if digits.startswith(("4", "8", "92")):
-        return "BJ"
-    if digits.startswith(("6", "9")):
-        return "SH"
-    if digits.startswith(("0", "2", "3")):
-        return "SZ"
-    return ""
-
-
 def _norm_date(trade_date: str | None) -> str | None:
     """'20260703' / '2026-07-03 00:00:00' -> '2026-07-03'；None 原样返回。"""
     if trade_date is None:
@@ -92,8 +80,8 @@ def _norm_date(trade_date: str | None) -> str | None:
 def limit_band_pct(code: str, is_st: bool = False, trade_date: str | None = None) -> float:
     """涨跌停幅度（%）。
 
-    ``trade_date=None`` 视为时点未知，按最新规则（深市主板 ST 10%）。
-    沪市主板 ST 无论日期均为 5%（无放宽证据）。
+    ``trade_date=None`` 视为时点未知，按最新规则（主板 ST 10%）。
+    沪深主板 ST 同断点：断点前 5%，断点起 10%（见模块 docstring 实测依据）。
     """
     b = board_of(code)
     if b in ("star", "chinext"):
@@ -102,11 +90,10 @@ def limit_band_pct(code: str, is_st: bool = False, trade_date: str | None = None
         return 30.0
     if not is_st:
         return 10.0
-    # 主板 ST：仅深市有 2026-07-06 放宽证据；时点未知按最新口径
-    if _market_of(code) == "SZ":
-        d = _norm_date(trade_date)
-        if d is None or d >= ST_BAND_WIDEN_DATE:
-            return 10.0
+    # 主板 ST：沪深同断点；时点未知按最新口径
+    d = _norm_date(trade_date)
+    if d is None or d >= ST_BAND_WIDEN_DATE:
+        return 10.0
     return 5.0
 
 

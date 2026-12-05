@@ -28,25 +28,6 @@ def board_of(code: str) -> str:
     return "main"
 
 
-def _exchange_of(code: str) -> str:
-    """返回 `sh` / `sz`。优先看后缀，后缀缺失时按主板代码前缀兜底。
-
-    兜底只覆盖 600/601/603/605 -> 沪市、000/001/002/003 -> 深市；
-    无法识别时按沪市处理（主板 ST 取 5% 的保守板幅）。
-    """
-    suffix = code.rsplit(".", 1)[-1].upper() if "." in code else ""
-    if suffix == "SH":
-        return "sh"
-    if suffix == "SZ":
-        return "sz"
-    digits = code.split(".")[0]
-    if digits.startswith(("600", "601", "603", "605")):
-        return "sh"
-    if digits.startswith(("000", "001", "002", "003")):
-        return "sz"
-    return "sh"
-
-
 def _as_date(trade_date: str | date) -> date:
     if isinstance(trade_date, datetime):
         return trade_date.date()
@@ -58,15 +39,15 @@ def _as_date(trade_date: str | date) -> date:
 def limit_band_pct(code: str, is_st: bool = False, trade_date: str | date | None = None) -> float:
     """按板块、ST 状态和交易日返回涨跌幅限制（百分比）。
 
-    深市主板 ST 的板幅在 2026-07-06 由 5% 放宽到 10%；沪市主板 ST 始终 5%。
+    沪深主板 ST 同断点：2026-07-06 由 5% 放宽到 10%（两所同步修订交易规则，
+    canonical 与 limit_up_pool 双侧实测验证）。
     科创/创业板 20%，北交所 30%，与 ST 状态无关；非 ST 主板 10%。
 
     `trade_date` 接受 `YYYY-MM-DD` 字符串或 `datetime.date`。不传日期视为
-    最新规则（深市主板 ST -> 10%）；历史回测必须显式传交易日，否则断点前
+    最新规则（主板 ST -> 10%）；历史回测必须显式传交易日，否则断点前
     的 ST 股会被按新规则高估板幅。
 
-    交易所从代码后缀判定（`.SH` -> 沪市，`.SZ` -> 深市）；后缀缺失时按
-    前缀兜底（600/601/603/605 -> 沪市，000/001/002/003 -> 深市）。
+    只按板别与日期判定，不区分沪/深：主板 ST 的断点对两所一致。
     """
     b = board_of(code)
     if b in ("star", "chinext"):
@@ -75,8 +56,6 @@ def limit_band_pct(code: str, is_st: bool = False, trade_date: str | date | None
         return 30.0
     if not is_st:
         return 10.0
-    if _exchange_of(code) == "sh":
-        return 5.0
     if trade_date is None:
         return 10.0
     return 5.0 if _as_date(trade_date) < ST_REFORM_DATE else 10.0

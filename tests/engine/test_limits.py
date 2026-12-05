@@ -1,4 +1,4 @@
-"""板幅按板块与日期判定，重点覆盖深市主板 ST 的 2026-07-06 断点。"""
+"""板幅按板块与日期判定，重点覆盖沪深主板 ST 的 2026-07-06 断点。"""
 
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -19,9 +19,14 @@ def test_sz_main_st_on_reform_date_is_10():
     assert limit_band_pct("000001.SZ", is_st=True, trade_date="2026-07-06") == 10.0
 
 
-@pytest.mark.parametrize("trade_date", ["2026-07-03", "2026-07-06", "2026-12-04"])
-def test_sh_main_st_stays_5(trade_date):
+@pytest.mark.parametrize("trade_date", ["2026-07-03"])
+def test_sh_main_st_is_5_before_reform(trade_date):
     assert limit_band_pct("600000.SH", is_st=True, trade_date=trade_date) == 5.0
+
+
+@pytest.mark.parametrize("trade_date", ["2026-07-06", "2026-12-04"])
+def test_sh_main_st_is_10_from_reform(trade_date):
+    assert limit_band_pct("600000.SH", is_st=True, trade_date=trade_date) == 10.0
 
 
 @pytest.mark.parametrize("code", ["300001.SZ", "688001.SH"])
@@ -91,8 +96,9 @@ def test_as_date_normalizes_to_plain_date(trade_date):
 
 
 def test_missing_suffix_prefix_fallback():
+    # 板幅不再区分沪/深，无后缀也按同一断点
     assert limit_band_pct("000001", is_st=True, trade_date="2026-07-03") == 5.0
-    assert limit_band_pct("600000", is_st=True, trade_date="2026-07-06") == 5.0
+    assert limit_band_pct("600000", is_st=True, trade_date="2026-07-06") == 10.0
 
 
 def test_open_limit_status_sz_main_st_around_reform():

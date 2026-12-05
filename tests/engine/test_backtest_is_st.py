@@ -188,14 +188,30 @@ def test_rebalance_trim_sell_carries_execution_date_st():
     assert plain_trim[0].price == pytest.approx(9.60)
 
 
-# ------------------------------------------------------------------ 沪市主板 ST 始终 5%
-def test_sh_st_buy_still_rejected_at_5pct_after_reform():
+# ------------------------------------------------------------------ 沪市主板 ST 同断点
+def test_sh_st_buy_5pct_fills_after_reform():
+    # 沪市主板 ST 与深市同断点：断点后 10% 才涨停，10.50 可成交
     code = "600000.SH"
     dates = ["2026-07-03", "2026-07-06"]
     fills = _run(
         code,
         dates,
         {"2026-07-06": 10.50},
+        {"2026-07-03": [SignalRow(code, "2026-07-03", 1, 1.0)]},
+        _always_st,
+    )
+    buys = _buys(fills)
+    assert len(buys) == 1
+    assert buys[0].status == "filled"
+
+
+def test_sh_st_buy_rejected_at_10pct_after_reform():
+    code = "600000.SH"
+    dates = ["2026-07-03", "2026-07-06"]
+    fills = _run(
+        code,
+        dates,
+        {"2026-07-06": 11.00},
         {"2026-07-03": [SignalRow(code, "2026-07-03", 1, 1.0)]},
         _always_st,
     )
