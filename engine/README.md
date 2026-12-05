@@ -11,6 +11,10 @@ engine/
   portfolio.py   账户状态：现金、冻结、持仓、T+1 可卖、已实现盈亏
   matcher.py     撮合内核：T+1、涨跌停、费用、滑点、整手、成交量约束
   metrics.py     年化/夏普/最大回撤/胜率/盈亏比/换手（纯函数）
+  stats.py       多重检验（Bonferroni/BH）、t/正态 p 值、Newey-West HAC、bootstrap
+  robustness.py  参数扰动、分年、起点敏感、股票池 bootstrap、随机选股基准
+  costs.py       滑点×佣金敏感性、死亡成本
+  methodology.py 日超额显著性、可信度评分、结论判定、前视/多重检验排除检查
   signals.py     信号行校验、目标选择、SignalSource 协议
   backtest.py    单窗口主循环
   walkforward.py 滚动窗口（train/test/step）与样本外拼接
@@ -149,6 +153,25 @@ T 收盘生成信号 → T+1 开盘等权买入 → T+1+H 开盘整批卖出
 输出含每组的指标、指纹与 `content_hash`，两次运行的 hash 相同即逐位可复现。
 
 报告见 `engine/docs/backtest-report.md`。
+
+## 9. 结论可信度方法论
+
+`engine.report.run_suite()` 现在除了指标，还会生成 `payload["evidence"]`：
+
+- **多重检验**：对报告里全部配置（主表 + ST 对照）的日超额收益做双侧 HAC t 检验，
+  同时给 Bonferroni 与 Benjamini-Hochberg 校正 p 值，并显式输出测试数 `N`、
+  `alpha` 与 `expected_false_positives = N*alpha`。
+- **稳健性**：每个信号的代表配置做参数 ±20% 单参数扰动、分年、移动起点、
+  随机 80% 股票池 bootstrap、随机 5 股 Monte Carlo 基准。
+- **成本**：滑点 0/5/10/20bps × 佣金 1×/2×，输出死亡成本。
+- **可信度**：样本/显著性/稳健性各 0-3 分，合计 0-9，评级低/中/高。
+
+随机基准与 bootstrap 的 seed 固定为 `EVIDENCE_SEED` 并写入 JSON/Markdown；
+同一数据快照两次运行，分布与 `content_hash` 都应逐位一致。
+
+结论判定规则：只有「BH 校正后显著为正 + 参数稳健 + 随机基准百分位 ≥95% +
+成本后仍为正 + 随机 80% 股票池 ≥95% 为正」同时成立，才可判为推翻原结论；
+否则为「原结论更强」或「方向混杂」。报告开头必须先列多重检验与前视两项排除检查。
 
 ## 8. 已知边界
 
