@@ -16,6 +16,7 @@
 | turnover | REAL | 换手率（%） | |
 | adj_factor | REAL | 复权因子 | |
 | is_limit_up / is_limit_down | BOOL | 是否涨/跌停 | 按板别阈值 |
+| is_st | BOOLEAN | 当日是否 ST/*ST | **v0.3 新增**：逐日历史标记，来源 Baostock 日线 `isST` 字段，无前视偏差 |
 | as_of | TIMESTAMP | 数据可得时点 | 防未来函数 |
 
 ### sector_daily（板块日线）
@@ -82,10 +83,17 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G8 | `stock_fina` 在本文档有定义，`db-schema.sql` 无该表 | 采集器可产出，落地器抛 `ContractTableMissing` 拒绝私建 | 财务数据 M1 不落地；M2 补表时一并升版本 |
 | G9 | `lhb_seat` 无主键 | 按 (code, trade_date) 整日整股替换保证幂等 | 同一股票同日多席位无法去重到行级 |
 | G10 | `is_limit_up/down`（收盘=理论涨跌停价）与 `limit_up_pool`（东财池）口径不同，后者不含 ST | 两套各自独立，不互相覆盖 | 2026-12-04 实测 `is_limit_down`=70 vs 池 57，差额 13 只中 8 只为 ST；两者不可混用 |
-| G11 | `stock_meta.is_st` 只有**当前快照**（旧库 `st_stock_universe`，5327 只中 240 只 ST），无历史 ST 起止日期 | 按快照落地，`as_of` 记为落地时点 | **回测存在前视风险**：用今日 ST 标记判定历史日是否 ST。回测必须显式声明，或 `exclude_st=false` 并说明 |
+| G11 | ~~`stock_meta.is_st` 只有当前快照，无历史 ST 起止日期~~ **v0.3 已修复** | `stock_daily.is_st` 逐日标记（Baostock `isST`），信号优先读它；`stock_meta.is_st` 降级为「最新状态」辅助字段 | 回测不再有 ST 前视偏差 |
 | G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
 
 ## 版本变更
+
+### v0.3（2026-12-05）
+- `stock_daily` 新增 `is_st BOOLEAN` 列：逐日历史 ST 标记，来源 Baostock 日线响应的 `isST` 字段。
+- 修复 G11：ST 不再只有当前快照，回测可用历史逐日状态，无前视偏差。
+- `stock_meta.is_st` 保留，语义收窄为「最新状态」，供列表展示，不用于历史判定。
+- 修复 G3：Baostock 回填的 `turnover` 与 `adj_factor` 均已填充（此前旧库迁移段为 NULL）。
+- 向后兼容：新增列可空，v0.2 消费方不受影响。
 
 ### v0.2（2026-12-05）
 - 新增 `stock_meta`（含 `is_st`）与 `stock_industry` 两表，修复 v0.1 下 `exclude_st` 与 `scope=sector` 双双失效的问题。

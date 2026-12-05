@@ -1,4 +1,4 @@
--- DB schema v0.2 骨架（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
+-- DB schema v0.3 骨架（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
 -- 约定：所有时间用 DATE/TIMESTAMP；as_of 用于防未来函数。
 
 -- ===== 行情库 market =====
@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS stock_daily (
   adj_factor    REAL,
   is_limit_up   BOOLEAN,
   is_limit_down BOOLEAN,
+  is_st         BOOLEAN,
   as_of         TIMESTAMP NOT NULL,
   PRIMARY KEY (code, trade_date)
 );
