@@ -98,6 +98,38 @@ def test_chain_pct_mismatch_error(con):
     assert abs(f.samples[0]["chain_pct"] - (-10.0)) < 0.01
 
 
+def test_adj_boundary_off_by_one_is_error_with_root_cause(con):
+    """当日 adj 未变、次日 adj 变化，pre_close 却按次日因子派生 → 单列 kind 指向根因。"""
+    insert_rows(con, _chain([
+        ("2026-12-01", 2.10, 2.08, 0.9615, 1.0),
+        # 2026-12-02 当日 adj 仍 1.0；次日 adj 1.0→0.6
+        # pre_close 用了次日因子：2.10×1.0/0.6 = 3.5
+        ("2026-12-02", 3.5, 3.5, 66.6667, 1.0),
+        ("2026-12-03", 3.5, 3.5, 0.0, 0.6),
+    ]))
+    res = pre_close_chain.run(con, Context())
+    f = next(f for f in res.findings
+             if f.kind == "pre_close_adj_boundary_off_by_one")
+    assert f.severity == "ERROR"
+    assert "根因在 pre_close 派生" in f.note
+    assert f.samples[0]["trade_date"] == "2026-12-02"
+    assert res.metrics["adj_boundary_off_by_one_rows"] == 1
+    assert not any(x.kind == "pre_close_broken" for x in res.findings)
+
+
+def test_adj_boundary_using_current_factor_not_flagged(con):
+    """次日 adj 变化，但 pre_close 用当日因子（正确）→ 不报。"""
+    insert_rows(con, _chain([
+        ("2026-12-01", 2.10, 2.08, 0.9615, 1.0),
+        # 正确：pre_close == prev_close = 2.10，当日 adj 仍 1.0
+        ("2026-12-02", 3.5, 2.10, 66.6667, 1.0),
+        ("2026-12-03", 3.5, 3.5, 0.0, 0.6),
+    ]))
+    res = pre_close_chain.run(con, Context())
+    assert not any(f.kind == "pre_close_adj_boundary_off_by_one" for f in res.findings)
+    assert not any(f.kind == "pre_close_broken" for f in res.findings)
+
+
 def test_suspended_rows_skipped(con):
     rows = _chain([
         ("2026-12-01", 10.0, 9.9, 1.0101, 1.0),

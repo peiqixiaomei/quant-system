@@ -109,9 +109,9 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 每次快照存 JSON，`--diff previous`（默认）按 `fingerprint = check_id|kind|entity` 对比上一次：
 `added` / `resolved` / `persisting`，写 `.diff.md`。不建库表，历史即 `reports/` 下的 JSON 文件。
 
-## 8. 真实库巡检结果（2026-12-06 00:22，回填进行中）
+## 8. 真实库巡检结果（2026-12-06 00:34，回填进行中）
 
-`ERROR 3 / WARN 4 / INFO 11`（`reports/audit_20261206_002215.*`）：
+`ERROR 3 / WARN 4 / INFO 11`（`reports/audit_20261206_003445.*`）：
 
 **结论行原文**：
 
@@ -121,12 +121,24 @@ ST 越界**绝不放宽 5% 阈值**。用 `--delist-period-file` 声明退市整
 
 | 检查/类型 | 行数 | 样本 |
 | --- | ---: | --- |
-| `pre_close_chain/pre_close_broken` | 3 | 000981.SZ 2022-02-25（prev 2.10→pre 1.26）、002546.SZ 2022-03-31（4.0499→3.9433）、002759.SZ 2022-03-29（prev 26.7477→pre 26.3837） |
+| `pre_close_chain/pre_close_adj_boundary_off_by_one` | 3 | 000981.SZ 2022-02-25、002546.SZ 2022-03-31、002759.SZ 2022-03-29 |
 | `pre_close_chain/chain_pct_mismatch` | 4 | 上述 3 行 + 002087.SZ 2024-06-14（缺 06-13 致链式 −5.88% 而 pct_chg 0） |
 | `source_row_fidelity/source_row_missing` | 1 | 002087.SZ 2024-06-13（旧库 close 0.16，canonical 整行缺失） |
 
-**pre_close_chain 指标**：检查 1,858,649 行；断链 3、链式矛盾 4、prev_adj NULL 不可判定 4、
-adj 切换日换算成立 5,284、长停牌 gap>10 天 0。
+**3 行断链的共同根因**：全部满足 `pre_close == prev_close × adj_now / adj_next`，
+且都是「次日 adj_factor 发生变化」的那一天——除权边界上 pre_close 派生用了**次日**
+复权因子，不是随机脏数据。实测值：
+
+| 代码/日期 | 计算 | 实际 pre_close |
+| --- | --- | ---: |
+| 000981.SZ 2022-02-25 | 2.10 × 0.6 / 1.0 = 1.26 | 1.26 |
+| 002546.SZ 2022-03-31 | 4.04987736 × 0.888131 / 0.912134 = 3.943304 | 3.94330164 |
+| 002759.SZ 2022-03-29 | 26.74772296 × 0.958013 / 0.971231 = 26.383699 | 26.38367802 |
+
+修复点在**回填的 pre_close 派生逻辑**，不是价格本身。
+
+**pre_close_chain 指标**：检查 1,858,649 行；除权边界差一位 3、其余断链 0、链式矛盾 4、
+prev_adj NULL 不可判定 4、adj 切换日换算成立 5,284、长停牌 gap>10 天 0。
 **source_row_fidelity 指标**：canonical 1,858,463 行 / 1309 只；旧库 1,054,175 行；
 源有而 canonical 无 1 行；canonical 有而旧库无 804,289 行（2020-2021 旧数据段，INFO）。
 
