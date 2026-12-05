@@ -14,6 +14,7 @@ from . import business
 from . import db
 from . import reports_api
 from .buckets import BUCKETS, histogram
+from . import risk_api
 from . import signals_api
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -29,6 +30,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Quant System API", version="0.1.0", lifespan=lifespan)
+app.include_router(risk_api.router)
 
 
 @app.get("/health")

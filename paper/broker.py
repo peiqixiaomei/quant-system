@@ -18,6 +18,10 @@ from engine.data import DataAccess
 from engine.matcher import FeeModel, Fill, Matcher, Order
 from engine.portfolio import Portfolio, Position
 from paper.ledger import Ledger, LedgerError
+from risk.config import load_config
+from risk.equity import estimate_high_water
+from risk.gate import evaluate_orders
+from risk.rules import RiskConfig
 
 
 @dataclass
@@ -26,18 +30,40 @@ class SettleResult:
     fills: list[Fill] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
     cash: float = 0.0
+    risk_enabled: bool = False
+    risk_shadow: bool = True
+    risk_rejected: list[dict] = field(default_factory=list)
+    shadow_rejections: list[dict] = field(default_factory=list)
+    stop_loss_flags: list[dict] = field(default_factory=list)
+    risk_decisions: list[dict] = field(default_factory=list)
 
     @property
     def filled(self) -> list[Fill]:
         return [f for f in self.fills if f.status == "filled"]
 
+    def _has_risk_activity(self) -> bool:
+        return bool(
+            self.risk_enabled or self.risk_rejected or self.shadow_rejections
+            or self.stop_loss_flags
+        )
+
     def to_dict(self) -> dict:
-        return {
+        out = {
             "exec_date": self.exec_date,
             "filled": [self._fill_dict(f) for f in self.filled],
             "rejected": self.rejected,
             "cash": round(self.cash, 2),
         }
+        if self._has_risk_activity():
+            out["risk"] = {
+                "enabled": self.risk_enabled,
+                "mode": "enforce" if self.risk_enabled else "shadow",
+                "rejected": self.risk_rejected,
+                "would_reject": self.shadow_rejections,
+                "stop_loss_flags": self.stop_loss_flags,
+                "decisions": self.risk_decisions,
+            }
+        return out
 
     @staticmethod
     def _fill_dict(f: Fill) -> dict:
@@ -53,17 +79,24 @@ class SettleResult:
 class Broker:
     """在一个业务库连接上，按账户撮合待成交委托。"""
 
-    def __init__(self, ledger: Ledger, matcher: Matcher | None = None):
+    def __init__(self, ledger: Ledger, matcher: Matcher | None = None,
+                 risk_config: RiskConfig | None = None):
         self.ledger = ledger
         self.matcher = matcher or Matcher(fees=FeeModel(), slippage_bps=5.0)
+        # None 表示每次 settle 从配置文件/环境变量重新加载（改配置立即生效）。
+        self.risk_config = risk_config
 
     # ------------------------------------------------------------ 撮合
     def settle(self, account_id: str, exec_date: str, access: DataAccess,
-               is_st: dict[str, bool] | None = None) -> SettleResult:
+               is_st: dict[str, bool] | None = None,
+               high_water: float | None = None) -> SettleResult:
         """撮合账户内所有「委托日 < exec_date」的待成交委托。
 
         `is_st` 可选：code -> 是否 ST（主板 5% 板幅）；缺省按非 ST 判定，
         与 `engine.matcher.Order.is_st` 同义。
+
+        `high_water` 可选：权益滚动高点。缺省时用 `estimate_high_water` 按
+        「当前持仓 + 历史收盘价」近似重建；重建不出则为 None，回撤规则跳过。
         """
         exec_date = str(exec_date)[:10]
         if access.as_of > exec_date:
@@ -72,6 +105,32 @@ class Broker:
         pending = self.ledger.pending_orders(account_id, exec_date)
         result = SettleResult(exec_date=exec_date, cash=cash)
         if not pending:
+            return result
+
+        config = self.risk_config if self.risk_config is not None else load_config()
+        if high_water is None:
+            high_water = estimate_high_water(self.ledger, account_id, exec_date, access)
+        # 闸门按委托日判定：显式传入已筛好的 pending，避免再查一遍时口径漂移。
+        gate = evaluate_orders(
+            self.ledger, account_id, exec_date, config,
+            high_water=high_water, pending=pending,
+        )
+        result.risk_enabled = config.enabled
+        result.risk_shadow = not config.enabled
+        result.risk_rejected = gate.rejected
+        result.shadow_rejections = gate.shadow_rejections
+        result.stop_loss_flags = gate.stop_loss_flags
+        result.risk_decisions = gate.decisions
+        for item in gate.rejected:
+            result.rejected.append({
+                "order_id": item["order_id"], "code": item["code"],
+                "side": item["side"], "qty": item["qty"],
+                "reason": item["reason"], "rule_id": item["rule_id"],
+            })
+        # 风控拒单后重新取待成交，避免把已 reject 的订单再交给撮合。
+        pending = self.ledger.pending_orders(account_id, exec_date)
+        if not pending:
+            result.cash = self.ledger.cash(account_id)
             return result
 
         pf = self._load_portfolio(account_id, cash, exec_date)

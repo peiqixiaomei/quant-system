@@ -9,6 +9,9 @@
 固定为调用时点的现金。若持仓在历史上与今天不同，序列会有偏差。仅用于在缺乏
 历史权益序列时给 `max_drawdown_halt` 一个可解释的近似 `high_water` 参考，
 报告和下游展示必须标注 `reconstructed=True` 之类的口径，不能当作真实业绩。
+
+`estimate_high_water` 的窗口**不含执行日当日收盘**（严格 `d < exec_date`）：
+开盘撮合时当日收盘不可知，包含它即未来函数。
 """
 from __future__ import annotations
 
@@ -71,3 +74,28 @@ def equity_series(ledger: Any, account_id: str, dates: list[str],
 def high_water_mark(values: list[float]) -> float | None:
     """滚动高点（用于回撤判定）；空序列返回 None。"""
     return max(values) if values else None
+
+
+def estimate_high_water(ledger: Any, account_id: str, exec_date: str,
+                        access: Any, lookback: int = 250) -> float | None:
+    """用「当前持仓 + 历史收盘价」近似重建近期权益高点，供回撤规则使用。
+
+    取 `access.store.dates` 中**严格早于** `exec_date` 的最近 `lookback` 个交易日，
+    调用 `equity_series` 重建权益序列后取最大值。窗口**不含执行日当日收盘**：
+    `Broker.settle` 在开盘撮合，exec_date 当天的收盘价尚不可知，包含它即未来函数。
+
+    **这不是真实历史权益**：当前持仓被回溯应用到整个窗口，现金固定为当前现金，
+    期间买卖、已实现盈亏与费用都不会还原。重建不出（无日期、无收盘价、权益非正）
+    时返回 `None`，让回撤规则 `applicable=False`，不臆造高点。
+    """
+    store = getattr(access, "store", None)
+    dates = getattr(store, "dates", None) or ()
+    end = str(exec_date)[:10]
+    window = [str(d)[:10] for d in dates if str(d)[:10] < end]
+    if lookback > 0:
+        window = window[-lookback:]
+    if not window:
+        return None
+    values = [v for v in equity_series(ledger, account_id, window, access)
+              if v is not None and v > 0]
+    return high_water_mark(values)

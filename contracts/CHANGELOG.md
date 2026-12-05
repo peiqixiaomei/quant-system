@@ -3,6 +3,28 @@
 契约目录（`openapi.yaml` / `db-schema.sql` / `data-dictionary.md` / `events.md` /
 `signal-spec.md`）的版本变更汇总。逐版明细另见 `data-dictionary.md`「版本变更」。
 
+## v0.7（2026-12-06，组合风控接入）
+
+- `openapi.yaml` 升 `0.7.0`：**只追加** `/risk/config`（GET/PUT）、`/risk/status`
+  三段 paths，以及 `RiskConfigResponse` / `RiskConfigPatch` / `RiskRule` /
+  `RiskDecision` / `RiskAccountStatus` / `RiskStatus` 六个 schema。
+  v0.4–v0.6 已有的 paths 与 schema 一律未改动（不重排、不改写），避免与其他分支 rebase 冲突。
+- 版本号说明：接续 v0.6。`v0.5` 已由 B5 的后端接口补齐占用（尚未合入 master），
+  本版在其上接续为 v0.7。
+- 新增路由：
+  - `GET /risk/config`：返回开关（`enabled`）、模式（`shadow`/`enforce`）、四条规则阈值、
+    配置来源 `source` 与 `source_exists`。
+  - `PUT /risk/config`：接受五字段的部分更新（未知字段 422，阈值 `[0, 10]`，`enabled`
+    必须 bool），原子写入 JSON 配置文件并返回与 GET 相同的结构。
+  - `GET /risk/status?account_id=<可空>`：返回配置模式与四条规则声明；传 `account_id`
+    时附带账户级近似权益、总暴露与组合级决策。未知账户 404。
+- 开关来源：风控默认关闭（`enabled=false`，影子模式）。开关与阈值只有一个来源：JSON
+  配置文件（`QUANT_RISK_CONFIG` 或默认 `data/risk_config.json`）。`PUT /risk/config` 与
+  `paper.Broker.settle` 读写同一文件，改文件/调接口立即生效。
+- 账户级 `equity` / `gross_exposure` 用「现金 + 持仓成本」估算，不是实时估值
+  （`paper_position` 无最新价，行情库与业务库分离），契约中已标注。
+- 无 DDL 改动，向后兼容。
+
 ## v0.6（2026-12-05，B7 收盘复盘与研究报告）
 
 - `openapi.yaml` 升 `0.6.0`：**只追加** `/reports`、`/reports/{date}` 两段 paths，
