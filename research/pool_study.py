@@ -30,7 +30,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
-from engine.limits import board_of
+from engine.limits import limit_band_pct
 from engine.stats import mean_significance
 
 H1_BOARD_MIN = 3
@@ -40,13 +40,6 @@ H1_TRAIN_END = "2024-12-31"
 H1_TEST_START = "2025-01-01"
 H1_TEST_END = "2026-12-04"
 MONO_THRESHOLD = 0.4
-
-#: Shenzhen main board widened the ST band from 5% to 10% on this date.
-#: Before it, a 5%-band price computed from ``pre_close * 1.05`` is right; from
-#: it onward the ST band equals the ordinary 10% band.  The exchange did not
-#: change ``is_st``, only the band that ``is_st`` implies, so the flag alone
-#: cannot answer "what was the limit price that day".
-SZ_ST_BAND_WIDENING = pd.Timestamp("2026-07-06")
 
 
 @dataclass(frozen=True)
@@ -328,41 +321,31 @@ class H1Config:
         }
 
 
-def limit_band_pct(code: str, trade_date: pd.Timestamp, is_st: bool) -> float:
-    """The limit band that applied to ``code`` on ``trade_date``, in percent.
-
-    ``engine.limits.limit_band_pct`` answers the same question for "now": STAR
-    and ChiNext 20%, Beijing 30%, main board 10% or 5% for ST.  What it cannot
-    answer is the Shenzhen ST change: on 2026-07-06 the Shenzhen main board
-    widened the ST band from 5% to 10%, while Shanghai kept 5%.  A single
-    ``is_st`` flag cannot express "5% until July, 10% after", so the date is
-    resolved here and the board split comes from the engine.
-    """
-    board = board_of(code)
-    if board in ("star", "chinext"):
-        return 20.0
-    if board == "bj":
-        return 30.0
-    if not is_st:
-        return 10.0
-    # ST on a main board.  Shanghai never widened; Shenzhen did.
-    if board == "main" and code.split(".")[0].startswith(("000", "001", "002", "003")):
-        return 10.0 if pd.Timestamp(trade_date) >= SZ_ST_BAND_WIDENING else 5.0
-    return 5.0
-
-
 def _limit_up_price(
     pre_close: float, code: str, trade_date: pd.Timestamp, is_st: bool
 ) -> float:
-    """Limit-up price, rounded half-up on the decimal string.
+    """Limit-up price for ``code`` on ``trade_date``.
 
-    ``round()`` is wrong here: it rounds binary floats half-to-even, so
-    a cheap stock whose true limit is 0.945 can land on 0.94 and be treated as
-    fillable.  The multiplication is therefore done in :class:`Decimal` and
-    only the final quantise touches the string, so no float error reaches the
-    rounding decision.
+    The band comes from :mod:`engine.limits` so the study and the backtest
+    cannot drift apart on the Shenzhen ST widening.  ``limit_band_pct`` is
+    given the trade date explicitly: without it the engine answers "what is
+    the band now", which would apply the widened band to pre-July history.
+
+    The multiplication stays in :class:`Decimal` rather than calling the
+    engine's ``limit_prices``: that helper rounds a float product, and 4 of the
+    3,998 low-price cases still land one tick low (``1.90 * 1.05`` rounds to
+    1.99 instead of 2.00).  Fixing it belongs in ``engine/limits.py``; until
+    then this study must not inherit the error, because a limit price one tick
+    low turns a real limit-up into a "fillable" entry.
     """
-    band = limit_band_pct(code, trade_date, is_st)
+    # ``engine.limits`` compares the result against ``ST_REFORM_DATE``, a plain
+    # ``datetime.date``.  A ``Timestamp`` passes its ``isinstance(date)`` check
+    # and is returned unchanged, so the comparison becomes
+    # ``Timestamp < date`` -- which pandas refuses with a TypeError.  Passing a
+    # plain date here keeps the comparison in one type.  The fix belongs in
+    # ``engine/limits.py`` (``_as_date`` should return ``.date()``); this is
+    # call-site normalisation, not a limitation of the engine's signature.
+    band = limit_band_pct(code, is_st, pd.Timestamp(trade_date).date())
     price = Decimal(str(pre_close)) * (1 + Decimal(str(band)) / 100)
     return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
