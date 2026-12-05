@@ -3,6 +3,20 @@
 契约目录（openapi.yaml / db-schema.sql / data-dictionary.md / events.md /
 signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md「版本变更」。
 
+## 未发版（2026-12-06，板幅模型沪深主板 ST 同步断点）
+
+- **不升契约版本**：`is_limit_up` / `is_limit_down` 的语义未变（收盘=理论涨跌停价），
+  只是此前按「沪市主板 ST 恒 5%」算错的行被纠正。
+- 板幅模型：沪深主板 ST 同断点 —— `trade_date < 2026-07-06` 取 5%，之后取 10%。
+  依据（canonical 只读，2026-12-06 快照）：沪市主板 ST（`is_st=1`、`adj_factor=1.0`、
+  `pre_close>=5`）断点前越过 5% 上限 0 行，断点后约 150 行（实测 151 行 / 17 码，
+  随回填漂移），收盘精确封 ±10% 限价 36 行 / 10 码；`limit_up_pool` 同向。
+  此前「沪市恒 5%」依据的「SH 仅 5 个码、`is_st=1` 行数为 0」实测不成立（实为 69 码）。
+- 影响：`data.limits.limit_band_pct`、`engine.limits.limit_band_pct`、
+  `alerts.context.limit_rate`、巡检 `limit_flags` 的 `band_model_stale` 候选范围
+  （纳入沪市主板 ST，行数上涨是预期，不是回归）。
+- 数据字典无板幅表，无需同步。
+
 ## v0.9（2026-12-06，收盘后批量调度 + RBAC）
 
 - `openapi.yaml` 升 `0.9.0`：**只追加** `/batch/runs`（GET）、`/batch/run`（POST）

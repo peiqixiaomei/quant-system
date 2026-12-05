@@ -68,8 +68,10 @@ def test_limit_band(code, band):
     assert limit_band_pct(code) == band
 
 
-def test_main_board_st_band_is_5():
-    assert limit_band_pct("600000.SH", is_st=True) == 5.0
+def test_main_board_st_band_is_10_by_default():
+    # 不传日期按最新规则：沪深主板 ST 均为 10%
+    assert limit_band_pct("600000.SH", is_st=True) == 10.0
+    assert limit_band_pct("600000.SH", is_st=True, trade_date="2026-07-03") == 5.0
     assert limit_band_pct("300001.SZ", is_st=True) == 20.0   # 创业板 ST 仍 20%
 
 

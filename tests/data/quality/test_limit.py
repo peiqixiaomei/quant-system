@@ -58,9 +58,9 @@ def test_pct_beyond_band_non_st_error(con):
 
 
 def _st_beyond_rows(last_date="2026-12-01", code="600001.SH"):
-    """沪市主板 ST：无放宽证据，band 恒为 5%，用于退市整理期降级逻辑。
+    """沪市主板 ST，用于退市整理期降级逻辑。
 
-    深市主板 ST 在 2026-07-06 后已放宽到 10%，9% 的涨幅不再是越界。
+    2026-07-06 起沪深主板 ST 同断点放宽到 10%，故取 +13% 才算越过板别上限。
     """
     rows = []
     for i in range(1, 7):
@@ -68,8 +68,8 @@ def _st_beyond_rows(last_date="2026-12-01", code="600001.SH"):
                               pre_close=10.0, close=10.0, pct_chg=0.0,
                               open_=10.0, high=10.0, low=10.0, is_st=1))
     rows.append(stock_row(code=code, trade_date=last_date, pre_close=10.0,
-                          close=10.9, open_=10.5, high=10.9, low=10.4,
-                          pct_chg=9.0, is_st=1))
+                          close=11.3, open_=10.5, high=11.3, low=10.4,
+                          pct_chg=13.0, is_st=1))
     return rows
 
 
@@ -152,9 +152,9 @@ def test_delist_period_boundaries_inclusive(con, tmp_path):
     # 深市主板 ST：断点两侧
     ("000001.SZ", True, "2026-07-03", 5.0),
     ("000001.SZ", True, "2026-07-06", 10.0),
-    # 沪市主板 ST：无放宽证据，恒 5%
+    # 沪市主板 ST：与深市同断点
     ("600001.SH", True, "2026-07-03", 5.0),
-    ("600001.SH", True, "2026-07-06", 5.0),
+    ("600001.SH", True, "2026-07-06", 10.0),
     # 非 ST 主板
     ("000001.SZ", False, "2026-07-03", 10.0),
     ("600001.SH", False, "2026-07-06", 10.0),
@@ -295,14 +295,11 @@ def test_band_stale_float_rounding_regression(con):
 
 
 def test_band_stale_boundaries_excluded(con):
-    """is_st=0 / 创业板 ST / 沪市 ST / 停牌 均不参与。"""
+    """is_st=0 / 创业板 ST / 302 创业板 ST / 停牌 均不参与。"""
     insert_rows(con, [
         stock_row(code="000002.SZ", trade_date="2026-07-06", pre_close=10.0,
                   close=11.2, open_=10.0, high=11.2, low=10.0, is_st=0),
         stock_row(code="300001.SZ", trade_date="2026-07-06", pre_close=10.0,
-                  close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
-        # 沪市 ST：无证据，不按 10% 期望判，避免无法证伪的 finding
-        stock_row(code="600001.SH", trade_date="2026-07-06", pre_close=10.0,
                   close=11.2, open_=10.0, high=11.2, low=10.0, is_st=1),
         # 302 创业板 ST：20% 板，不参与 5%→10% 判定
         stock_row(code="302001.SZ", trade_date="2026-07-06", pre_close=10.0,
@@ -314,6 +311,17 @@ def test_band_stale_boundaries_excluded(con):
     assert _stale_finding(res) is None
     assert _stale_finding(res, "band_model_impossible") is None
     assert res.metrics["band_model_stale_candidate_rows"] == 0
+
+
+def test_band_stale_includes_sh_main_board(con):
+    """沪市主板 ST 与深市同断点：越过 5% 但 ≤10% 同样计入 band_model_stale。"""
+    insert_rows(con, [_st_stale_row(code="600001.SH", trade_date="2026-07-06",
+                                    high=10.8, close=10.5)])
+    res = limit.run(con, Context())
+    f = _stale_finding(res)
+    assert f is not None and f.severity == "WARN"
+    assert f.impact["codes"] == 1 and f.impact["rows"] == 1
+    assert any(s.get("code") == "600001.SH" for s in f.samples)
 
 
 def test_band_stale_aggregation_and_collapse(con):

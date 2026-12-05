@@ -81,12 +81,28 @@ def test_sz_st_buy_rejected_before_reform_and_filled_after():
     assert after[0].trade_date == "2026-07-06"
 
 
-def test_sh_st_buy_still_rejected_after_reform():
+def test_sh_st_buy_5pct_fills_after_reform():
+    # 沪市主板 ST 与深市同断点：断点后 10% 才涨停，10.50 可成交
     code = "600000.SH"
     dates = ["2026-07-03", "2026-07-06", "2026-07-07"]
     buys = _buys(
         _run(
             _store(code, dates, {"2026-07-06": 10.50}),
+            dates,
+            {"2026-07-03": [SignalRow(code, "2026-07-03", 1, 1.0)]},
+            lambda c, d: True,
+        )
+    )
+    assert len(buys) == 1
+    assert buys[0].status == "filled"
+
+
+def test_sh_st_buy_rejected_at_10pct_after_reform():
+    code = "600000.SH"
+    dates = ["2026-07-03", "2026-07-06", "2026-07-07"]
+    buys = _buys(
+        _run(
+            _store(code, dates, {"2026-07-06": 11.00}),
             dates,
             {"2026-07-03": [SignalRow(code, "2026-07-03", 1, 1.0)]},
             lambda c, d: True,

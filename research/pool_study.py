@@ -327,7 +327,8 @@ def _limit_up_price(
     """Limit-up price for ``code`` on ``trade_date``.
 
     The band comes from :mod:`engine.limits` so the study and the backtest
-    cannot drift apart on the Shenzhen ST widening.  ``limit_band_pct`` is
+    cannot drift apart on the main-board ST widening (SH and SZ share the
+    same 2026-07-06 break date).  ``limit_band_pct`` is
     given the trade date explicitly: without it the engine answers "what is
     the band now", which would apply the widened band to pre-July history.
 

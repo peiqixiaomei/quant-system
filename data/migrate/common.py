@@ -81,8 +81,8 @@ def board_of(code: str) -> str:
 def limit_band_pct(code: str, is_st: bool = False, trade_date: str | None = None) -> float:
     """涨跌停幅度（%）（转发 data.limits.limit_band_pct）。
 
-    科创/创业 20%、北交所 30%；主板 ST：沪市 5%，深市 2026-07-06 前 5% / 起 10%。
-    trade_date=None 按最新口径（深市主板 ST 10%）。
+    科创/创业 20%、北交所 30%；沪深主板 ST 同断点：2026-07-06 前 5% / 起 10%。
+    trade_date=None 按最新口径（主板 ST 10%）。
     """
     return _limits.limit_band_pct(code, is_st, trade_date)
 

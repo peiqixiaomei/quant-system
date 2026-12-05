@@ -18,10 +18,10 @@ from typing import Iterable, Sequence
 
 from alerts.base import AlertError, AsOfViolation
 from engine.limits import board_of as _engine_board_of
+from engine.limits import limit_band_pct as _engine_limit_band_pct
 
-# 深市主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%
-# （沪深交易所 2026 年修订《交易规则》；沪市主板 ST 仍为 5%）。
-ST_REFORM_DATE = "2026-07-06"
+# 主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%，沪深同断点
+# （沪深交易所 2026 年修订《交易规则》；canonical 与 limit_up_pool 双侧验证）。
 
 
 class DataUnavailable(AlertError):
@@ -87,33 +87,13 @@ def _bar(row: Sequence[object]) -> Bar:
     )
 
 
-def _exchange_of(code: str) -> str:
-    """返回 ``sh`` / ``sz``：后缀优先，缺失时按主板代码前缀兜底。
-
-    TODO(engine): ``engine.limits.limit_band_pct`` 已支持 ``trade_date`` 的分支
-    （fix/limit-band-date）合入 master 后，删除本函数与 ``ST_REFORM_DATE``，
-    直接调用 ``engine.limits.limit_band_pct(code, is_st, trade_date)``。
-    """
-    suffix = code.rsplit(".", 1)[-1].upper() if "." in code else ""
-    if suffix == "SH":
-        return "sh"
-    if suffix == "SZ":
-        return "sz"
-    digits = code.split(".")[0]
-    if digits.startswith(("600", "601", "603", "605")):
-        return "sh"
-    if digits.startswith(("000", "001", "002", "003")):
-        return "sz"
-    return "sh"
-
-
 def limit_rate(code: str, is_st: bool | None, trade_date: str | None = None) -> float:
-    """涨跌停幅度：主板 ST 5%（深市主板 ST 自 2026-07-06 起 10%），
+    """涨跌停幅度：主板 ST 5%（主板 ST 自 2026-07-06 起 10%，沪深同断点），
     创业板/科创板 20%，北交所 30%，非 ST 主板 10%。
 
-    断点：深市主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%
-    （沪深交易所 2026 年修订《交易规则》）；沪市主板 ST 始终 5%。
-    ``trade_date`` 为 ``YYYY-MM-DD``，不传时按最新规则（深市主板 ST 10%）。
+    断点：主板 ST 涨跌幅限制 2026-07-06 由 5% 放宽到 10%
+    （沪深交易所 2026 年修订《交易规则》）。
+    ``trade_date`` 为 ``YYYY-MM-DD``，不传时按最新规则（主板 ST 10%）。
 
     ``is_st`` 未知（历史覆盖不全）时按非 ST 处理；只会漏判历史 ST 股，
     不会把非 ST 误判成触板。
@@ -125,11 +105,7 @@ def limit_rate(code: str, is_st: bool | None, trade_date: str | None = None) -> 
         return 0.30
     if not is_st:
         return 0.10
-    if _exchange_of(code) == "sh":
-        return 0.05
-    if trade_date is None:
-        return 0.10
-    return 0.05 if str(trade_date)[:10] < ST_REFORM_DATE else 0.10
+    return _engine_limit_band_pct(code, True, trade_date) / 100.0
 
 
 def _limit_price(pre_close: float, rate: float, sign: int) -> float:
