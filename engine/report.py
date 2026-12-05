@@ -61,8 +61,8 @@ ST_CONTROL_HOLDING = 5
 # 证据跑只对每个信号选一个代表配置做参数扰动/起点/成本敏感性，避免 10 个配置
 # × 8 个成本档把报告跑到几十分钟。代表配置与主表默认档一致。
 EVIDENCE_CONFIGS = [
-    ("longtou_shouyin", {"min_streak": 3}, 5),
-    ("yiyang_chuansixian", {}, 5),
+    ("longtou_shouyin", {"min_streak": 3, "lookback": 10, "max_wait": 5}, 5),
+    ("yiyang_chuansixian", {"vol_ratio": 1.5, "body_pct": 0.05}, 5),
 ]
 
 # 只扰动真正可调的参数，避免把 min_listed_days 这类数据口径参数也扫一遍。
@@ -752,7 +752,13 @@ def _render_cost_table(a, c: dict) -> None:
             f"{_pct(row['metric'])} | {m.get('n_trades', '—')} | {row.get('error') or ''} |"
         )
     a("")
-    if c.get("death"):
+    base = c.get("base")
+    if base is not None and base <= 0:
+        a(
+            "**基准档（5bps、1× 佣金）已经为负；0bps 档也为负，说明亏损不是成本造成的，"
+            "而是信号本身没有正 alpha。** 因此不存在「成本把它从正打到负」的死亡点。"
+        )
+    elif c.get("death"):
         a(
             f"**死亡成本**：滑点 {c['death']['slippage_bps']:g}bps、佣金 "
             f"{c['death']['commission_multiplier']:g}× 时年化转负。"
