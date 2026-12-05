@@ -28,6 +28,46 @@
 ## Bot 团队（9 个，见 ARCHITECTURE.md）
 架构指挥(B0) · 数据平台(B1) · 策略因子(B2) · 回测引擎(B3) · 组合风控(B4) · 平台后端(B5) · 前端看盘(B6) · 预警报告(B7) · 质量交付(B8)
 
+## 开发
+
+### 装依赖
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+依赖清单与版本约束见 `pyproject.toml`（`[project].dependencies` 与 `dev` 可选组）。
+
+### 跑测试
+
+```bash
+pytest tests            # 239 个用例，约 8s
+pytest tests --cov --cov-report=term-missing
+```
+
+### 一键检查
+
+```bash
+python -m ruff check .          # 只跑 lint
+scripts/check.sh check          # Git Bash / Linux / macOS：ruff + pytest
+.\scripts\check.ps1 check       # Windows PowerShell：ruff + pytest
+make check                      # 装了 make 时等价
+```
+
+`fmt` 用 `ruff format .`（`make fmt` / `scripts/check.ps1 fmt`）。
+
+### CI
+
+`.github/workflows/ci.yml`：push 到 `master`/`main` 与所有 PR 触发，矩阵 Python 3.11 / 3.12，
+步骤为 `pip install -e ".[dev]"` → `ruff check .` → `pytest tests --cov --cov-report=term-missing`。
+
+**当前仓库尚未配置 GitHub remote**（`git remote -v` 为空），workflow 文件已就位，
+推送到 GitHub 后自动生效。
+
+覆盖率基线与存量 lint 清单见 [`docs/coverage-baseline.md`](docs/coverage-baseline.md)。
+
 ## 开发约定
 - 一切跨仓接口以 `contracts/` 为准；改契约走决策门并升版本。
 - 每个交付附证据：测试通过 / 回测可复现 / 数据口径自洽；无证据不算完成。
