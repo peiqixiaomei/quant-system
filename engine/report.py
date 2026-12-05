@@ -765,8 +765,12 @@ def _render_multiple_testing(a, ev: dict) -> None:
         "不是 H 日重叠累计收益，不存在 MA(H) 自相关。"
     )
     a(
-        "- 读法：Bonferroni 控制族错误率，最保守；BH 控制 FDR，更适合「先筛一批候选」。"
-        "两者都拒绝，才可认为该配置的超额不是多重尝试的运气。"
+        f"- **认定依据 BH(m={cm['benjamini_hochberg']})**：BH 校正后 p≤alpha "
+        "即认为该配置的超额不是多重尝试的运气。"
+        f"Bonferroni(m={cm['bonferroni']}) 把 {n_extra} 个没有 p 值的扰动配置也算进 m，"
+        "只作为最坏情况上界并列展示，不作为认定门槛——若按它认定，本报告 "
+        f"{cm['benjamini_hochberg']} 个配置里只有 {mt['bonferroni']['n_rejected']} 个能过，"
+        "而那个门槛回答的是另一个问题（连没检验过的选择也算上还剩几个）。"
     )
     a(
         f"- **为什么 Bonferroni 拒绝 {mt['bonferroni']['n_rejected']} 个、"

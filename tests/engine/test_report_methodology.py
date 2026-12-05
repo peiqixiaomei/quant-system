@@ -134,6 +134,20 @@ def test_report_states_both_correction_m(payload):
     assert f"BH p (m={mh})" in md
 
 
+def test_report_does_not_claim_bonferroni_is_the_gate(payload):
+    """认定规则必须与评分一致（BH），不能留下「两者都拒绝」这种陈旧门槛。"""
+    md = report.render_markdown(payload)
+    mt = payload["evidence"]["multiple_testing"]
+    mb = mt["correction_m"]["bonferroni"]
+    mh = mt["correction_m"]["benjamini_hochberg"]
+    assert "两者都拒绝" not in md
+    assert f"认定依据 BH(m={mh})" in md
+    assert "即认为该配置的超额不是多重尝试的运气" in md
+    assert f"Bonferroni(m={mb}) 把" in md
+    assert "不作为认定门槛" in md
+    assert "评分依据 BH" in md
+
+
 def test_report_markdown_contains_required_sections(payload):
     md = report.render_markdown(payload)
     for heading in (
