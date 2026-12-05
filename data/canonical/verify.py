@@ -28,6 +28,7 @@ if __package__ in (None, ""):
 from data.migrate.verify import BUCKETS, PK  # 复用同一套区间定义
 
 TABLES = ["stock_daily", "limit_up_pool", "fund_flow", "sector_daily", "lhb_seat"]
+MASTER_TABLES = ["stock_meta", "stock_industry"]
 LHB_KEY = ("code", "trade_date")
 DEFAULT_DATES = ["2024-01-02", "2025-06-03", "2026-12-04"]
 
@@ -149,6 +150,70 @@ def verify(db: Path, source: Path | None, dates: list[str]) -> dict:
             })
             res["tables"][table] = info
 
+        # 3b. v0.2 主数据两表：行数>0、主键唯一、as_of 全覆盖、行业外键、is_st 分布
+        for table in MASTER_TABLES:
+            info: dict = {}
+            if not _has_table(conn, "main", table):
+                info["rows"] = 0
+                info["missing"] = True
+                res["tables"][table] = info
+                res["checks"].append(
+                    {"name": f"{table}_exists", "ok": False, "detail": "目标库缺表"})
+                continue
+            info["rows"] = int(conn.execute(
+                f"SELECT COUNT(*) FROM main.{table}").fetchone()[0])
+            info["min_date"], info["max_date"] = None, None
+            res["checks"].append({
+                "name": f"{table}_nonempty", "ok": info["rows"] > 0,
+                "detail": f"rows={info['rows']}",
+            })
+            dup = _dup_keys(conn, "main", table, ("code",))
+            info["pk_duplicates"] = dup
+            res["checks"].append({
+                "name": f"{table}_pk_unique", "ok": dup == 0,
+                "detail": f"dup_keys={dup}",
+            })
+            total = info["rows"]
+            covered = int(conn.execute(
+                f"SELECT COUNT(*) FROM main.{table} "
+                f"WHERE as_of IS NOT NULL AND as_of <> ''").fetchone()[0])
+            info["as_of_coverage"] = (covered / total) if total else 0.0
+            res["checks"].append({
+                "name": f"{table}_as_of_full", "ok": total > 0 and covered == total,
+                "detail": f"{covered}/{total}",
+            })
+            res["tables"][table] = info
+
+        # stock_meta.is_st 分布（布尔落地：0/1）
+        if _has_table(conn, "main", "stock_meta"):
+            dist = {str(k): int(v) for k, v in conn.execute(
+                "SELECT is_st, COUNT(*) FROM main.stock_meta GROUP BY is_st")}
+            res["is_st"] = dist
+            bad = int(conn.execute(
+                "SELECT COUNT(*) FROM main.stock_meta "
+                "WHERE is_st NOT IN (0, 1)").fetchone()[0])
+            res["checks"].append({
+                "name": "stock_meta_is_st_boolean", "ok": bad == 0,
+                "detail": f"dist={dist} non_boolean={bad}",
+            })
+
+        # stock_industry.sector_code 外键：必须能在 sector_daily.sector_code 找到
+        if (_has_table(conn, "main", "stock_industry")
+                and _has_table(conn, "main", "sector_daily")):
+            orphans = int(conn.execute(
+                "SELECT COUNT(*) FROM main.stock_industry i "
+                "WHERE NOT EXISTS (SELECT 1 FROM main.sector_daily s "
+                "WHERE s.sector_code = i.sector_code)").fetchone()[0])
+            orphan_sectors = [r[0] for r in conn.execute(
+                "SELECT DISTINCT i.sector_code FROM main.stock_industry i "
+                "WHERE NOT EXISTS (SELECT 1 FROM main.sector_daily s "
+                "WHERE s.sector_code = i.sector_code) LIMIT 10")]
+            res["industry_orphans"] = orphans
+            res["checks"].append({
+                "name": "stock_industry_sector_fk", "ok": orphans == 0,
+                "detail": f"orphans={orphans} sectors={orphan_sectors}",
+            })
+
         # 4. 11 档涨跌分布
         for d in dates:
             vals = [r[0] for r in conn.execute(
@@ -204,6 +269,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{dup:>8}"
               f"{v.get('as_of_coverage', 0) * 100:>7.1f}%"
               f"  {str(v.get('min_date')):<12}{str(v.get('max_date')):<12}")
+    if "is_st" in res:
+        print(f"\nis_st 分布：{res['is_st']}")
+    if "industry_orphans" in res:
+        print(f"行业孤儿（sector_code 不在 sector_daily）：{res['industry_orphans']}")
     for b in res["breadth"]:
         print(f"\n涨跌分布 {b['date']}：当日行数={b['rows_total']}，"
               f"有效样本(pct_chg 非空)={b['sample_non_null']}")

@@ -9,9 +9,11 @@ import pytest
 from data.canonical import assemble as A
 from data.canonical import verify as V
 
+MASTER = list(A.DERIVED_TABLES)
+
 
 def _schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(A.contract_ddl(A.DEFAULT_TABLES + ["stock_daily"]))
+    conn.executescript(A.contract_ddl(A.DEFAULT_TABLES + ["stock_daily"] + MASTER))
 
 
 def _make_source(path: Path) -> None:
@@ -37,6 +39,9 @@ def _make_source(path: Path) -> None:
             "INSERT INTO sector_daily VALUES (?,?,?,?,?,?,?,?,?)",
             [
                 ("ths-gn-1", "算力", "2026-12-03", 1.2, None, None, None, None, "2026-12-03 15:30:00"),
+                # 一级行业，供 stock_industry.sector_code 外键校验
+                ("ths-hy-881101", "种植业", "2026-12-03", 0.8, None, None, None, None, "2026-12-03 15:30:00"),
+                ("ths-hy-881102", "养殖业", "2026-12-03", 1.1, None, None, None, None, "2026-12-03 15:30:00"),
             ],
         )
         conn.executemany(
@@ -76,6 +81,61 @@ def _make_target(path: Path) -> None:
         conn.close()
 
 
+def _make_master(path: Path) -> None:
+    """旧库主数据（裸码 + market/symbol；行业 node 用 ths-hy-*）。"""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE st_stock_universe (
+                code TEXT, symbol TEXT, name TEXT, market TEXT, board TEXT,
+                is_st INTEGER, first_seen_at TEXT, last_seen_at TEXT);
+            CREATE TABLE st_sector_member (
+                id INTEGER PRIMARY KEY, node TEXT, code TEXT, name TEXT,
+                rank INTEGER, complete INTEGER, fetched_at TEXT);
+            CREATE TABLE st_sector_daily (
+                id INTEGER PRIMARY KEY, node TEXT, trade_date TEXT, name TEXT,
+                kind TEXT, change_pct REAL, main_net REAL, turnover_rate REAL,
+                created_at TEXT);
+            """
+        )
+        conn.executemany(
+            "INSERT INTO st_stock_universe VALUES (?,?,?,?,?,?,?,?)",
+            [
+                ("600000", "sh600000", "浦发银行", "sh", "main", 0, None, None),
+                ("000001", "sz000001", "平安银行", "sz", "main", 1, None, None),
+                ("300750", "sz300750", "宁德时代", "sz", "chinext", 0, None, None),
+                # is_st 存成文本 'true'，应归一为 1
+                ("688981", "sh688981", "中芯国际", "sh", "star", "true", None, None),
+                # market 缺失，按 symbol 前缀推导
+                ("002415", "sz002415", "海康威视", "", "main", 0, None, None),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO st_sector_daily VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                (1, "ths-hy-881101", "2026-12-04", "种植业", "hy", 1.0, None, None, None),
+                (2, "ths-hy-881102", "2026-12-04", "养殖业", "hy", 2.0, None, None, None),
+                # gn 概念不应被当作行业
+                (3, "ths-gn-885311", "2026-12-04", "算力", "gn", 3.0, None, None, None),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO st_sector_member VALUES (?,?,?,?,?,?,?)",
+            [
+                (1, "ths-hy-881101", "600000", "浦发银行", 1, 1, None),
+                (2, "ths-hy-881101", "000001", "平安银行", 2, 1, None),
+                (3, "ths-hy-881102", "300750", "宁德时代", 1, 1, None),
+                (4, "ths-hy-881102", "002415", "海康威视", 2, 1, None),
+                # 概念板块成员不应进入一级行业映射
+                (5, "ths-gn-885311", "688981", "中芯国际", 1, 1, None),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture()
 def dbs(tmp_path: Path):
     src = tmp_path / "src.db"
@@ -83,6 +143,13 @@ def dbs(tmp_path: Path):
     _make_source(src)
     _make_target(tgt)
     return src, tgt
+
+
+@pytest.fixture()
+def master(tmp_path: Path) -> Path:
+    path = tmp_path / "master.db"
+    _make_master(path)
+    return path
 
 
 def _run(tgt: Path, src: Path, **kw):
@@ -110,7 +177,7 @@ def test_assemble_idempotent(dbs):
     assert first == second
     assert first["limit_up_pool"] == 3
     assert first["fund_flow"] == 2
-    assert first["sector_daily"] == 1
+    assert first["sector_daily"] == 3
     assert first["lhb_seat"] == 3
 
 
@@ -187,11 +254,100 @@ def test_dry_run_writes_nothing(dbs):
     assert all(r.written >= 0 for r in res)
 
 
-def test_verify_passes(dbs):
+def test_verify_passes(dbs, master):
     src, tgt = dbs
     _run(tgt, src)
+    A.run(tgt, master, list(MASTER), dry_run=False, wait_seconds=0, force=True,
+          as_of="2026-12-04 20:00:00")
     res = V.verify(tgt, src, ["2026-12-03"])
     assert res["ok"], [c for c in res["checks"] if not c["ok"]]
     assert res["tables"]["limit_up_pool"]["rows"] == 3
     assert res["tables"]["lhb_seat"]["duplicate_rows"] == 0
     assert res["breadth"][0]["sum_equals_sample"]
+
+
+def _master_rows(tgt: Path) -> dict:
+    conn = sqlite3.connect(str(tgt))
+    try:
+        meta = dict(conn.execute("SELECT code, is_st FROM stock_meta").fetchall())
+        ind = dict(conn.execute(
+            "SELECT code, sector_code FROM stock_industry").fetchall())
+        boards = dict(conn.execute("SELECT code, board FROM stock_meta").fetchall())
+        return {"meta": meta, "ind": ind, "boards": boards}
+    finally:
+        conn.close()
+
+
+def test_master_suffix_mapping(dbs, master):
+    _, tgt = dbs
+    A.run(tgt, master, list(MASTER), dry_run=False, wait_seconds=0, force=True,
+          as_of="2026-12-04 20:00:00")
+    got = _master_rows(tgt)
+    assert set(got["meta"]) == {
+        "600000.SH", "000001.SZ", "300750.SZ", "688981.SH", "002415.SZ"}
+    # market 为空时按 symbol 前缀推 sz
+    assert "002415.SZ" in got["meta"]
+    assert got["boards"]["688981.SH"] == "star"
+
+
+def test_master_is_st_boolean(dbs, master):
+    _, tgt = dbs
+    A.run(tgt, master, list(MASTER), dry_run=False, wait_seconds=0, force=True,
+          as_of="2026-12-04 20:00:00")
+    got = _master_rows(tgt)
+    assert got["meta"]["000001.SZ"] == 1      # 整数 1
+    assert got["meta"]["688981.SH"] == 1      # 文本 'true' 归一为 1
+    assert got["meta"]["600000.SH"] == 0
+    assert set(got["meta"].values()) <= {0, 1}
+
+
+def test_master_industry_hy_only(dbs, master):
+    _, tgt = dbs
+    A.run(tgt, master, list(MASTER), dry_run=False, wait_seconds=0, force=True,
+          as_of="2026-12-04 20:00:00")
+    got = _master_rows(tgt)
+    assert got["ind"] == {
+        "600000.SH": "ths-hy-881101",
+        "000001.SZ": "ths-hy-881101",
+        "300750.SZ": "ths-hy-881102",
+        "002415.SZ": "ths-hy-881102",
+    }
+    assert "688981.SH" not in got["ind"]  # gn 概念成员不入一级行业
+
+
+def test_master_idempotent(dbs, master):
+    _, tgt = dbs
+    args = {"dry_run": False, "wait_seconds": 0, "force": True,
+            "as_of": "2026-12-04 20:00:00"}
+    A.run(tgt, master, list(MASTER), **args)
+    first = _master_rows(tgt)
+    res = A.run(tgt, master, list(MASTER), **args)
+    assert _master_rows(tgt) == first
+    assert all(r.written == 0 for r in res)
+
+
+def test_master_verify_reports_is_st_and_orphans(dbs, master):
+    src, tgt = dbs
+    _run(tgt, src)
+    A.run(tgt, master, list(MASTER), dry_run=False, wait_seconds=0, force=True,
+          as_of="2026-12-04 20:00:00")
+    res = V.verify(tgt, src, ["2026-12-03"])
+    assert res["tables"]["stock_meta"]["rows"] == 5
+    assert res["tables"]["stock_industry"]["rows"] == 4
+    assert res["is_st"] == {"0": 3, "1": 2}
+    # 两个 hy 行业都在 sector_daily 里 → 无孤儿
+    assert res["industry_orphans"] == 0
+    assert next(c for c in res["checks"]
+                if c["name"] == "stock_industry_sector_fk")["ok"]
+    # 手工塞一个不存在的行业 → 孤儿计数与检查项同步失败
+    conn = sqlite3.connect(str(tgt))
+    try:
+        conn.execute("INSERT INTO stock_industry VALUES "
+                     "('601000.SH','ths-hy-999999','幽灵行业','2026-12-04 20:00:00')")
+        conn.commit()
+    finally:
+        conn.close()
+    res2 = V.verify(tgt, src, ["2026-12-03"])
+    assert res2["industry_orphans"] == 1
+    assert not next(c for c in res2["checks"]
+                    if c["name"] == "stock_industry_sector_fk")["ok"]

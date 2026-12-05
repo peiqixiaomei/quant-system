@@ -6,12 +6,21 @@
         --target C:/Users/qiaozhilaoge/orca/quant-data/quant.db \
         --source C:/Users/qiaozhilaoge/orca/workspaces/quant-system/m1-t3-landing/data/quant.db
 
+    # v0.2 主数据两表（源为旧只读库 app-market.db）
+    python -m data.canonical.assemble \
+        --target C:/Users/qiaozhilaoge/orca/quant-data/quant.db \
+        --source D:/codefile/Codex/ai-hub/backend/data/app-market.db \
+        --tables stock_meta,stock_industry
+
 行为：
   - 目标库按 ``contracts/db-schema.sql`` 的 CREATE TABLE IF NOT EXISTS 建缺失表；
   - 源库以 ``ATTACH ... (mode=ro)`` 只读挂载；
   - ``limit_up_pool`` / ``fund_flow`` / ``sector_daily`` 用契约主键 + ``INSERT OR IGNORE``，
     已存在的同键行保留目标值，重复执行不增行；
   - ``lhb_seat`` 无主键，按 (code, trade_date) 整日整股 DELETE + INSERT，保证幂等；
+  - ``stock_meta`` / ``stock_industry`` 由旧库主数据派生：裸码按 ``market`` 加后缀
+    （sh→.SH / sz→.SZ / bj→.BJ），主键 ``code`` + ``INSERT OR IGNORE``，``as_of`` 取落地时刻；
+    可用 ``--master-source`` 单独指定主数据源，与 T3 四表同跑时互不干扰；
   - 默认**不碰** ``stock_daily``（Baostock 复权基准）；显式 ``--include-stock-daily``
     才按主键 OR IGNORE 补缺，绝不覆盖已有行。
 
@@ -26,6 +35,7 @@ import sqlite3
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,10 +47,39 @@ PK = {
     "limit_up_pool": ("code", "trade_date"),
     "fund_flow": ("code", "trade_date"),
     "sector_daily": ("sector_code", "trade_date"),
+    "stock_meta": ("code",),
+    "stock_industry": ("code",),
 }
 # 无主键、按业务键整块替换的表
 REPLACE_BY_KEY = {"lhb_seat": ("code", "trade_date")}
+# v0.2 主数据：从旧库裸码派生，非直接拷贝
+DERIVED_TABLES = {"stock_meta", "stock_industry"}
+MASTER_SOURCE_TABLES = ("st_stock_universe", "st_sector_member", "st_sector_daily")
 WAL_STALE_SECONDS = 10.0
+
+# 旧库 is_st 可能是整数/文本/布尔，统一成 0/1
+_ST_EXPR = (
+    "CASE WHEN lower(CAST(is_st AS TEXT)) IN ('1','true','t','y','yes') "
+    "THEN 1 ELSE 0 END"
+)
+# 裸码 → canonical 带后缀码：优先 market 字段，缺失时按 symbol 前缀，再按代码首位兜底
+_SUFFIX_EXPR = (
+    "CASE lower(COALESCE(NULLIF(market,''), substr(symbol,1,2), "
+    "CASE WHEN code LIKE '6%' THEN 'sh' WHEN code LIKE '4%' OR code LIKE '8%' "
+    "THEN 'bj' ELSE 'sz' END)) "
+    "WHEN 'sh' THEN '.SH' WHEN 'sz' THEN '.SZ' WHEN 'bj' THEN '.BJ' "
+    "ELSE '.' || upper(COALESCE(market, substr(symbol,1,2))) END"
+)
+# 同一规则用于 st_sector_member（别名 m）联表 st_stock_universe（别名 u）
+_MEMBER_CODE_EXPR = (
+    "m.code || "
+    "CASE lower(COALESCE(NULLIF(u.market,''), substr(u.symbol,1,2), "
+    "  CASE WHEN m.code LIKE '6%' THEN 'sh' "
+    "       WHEN m.code LIKE '4%' OR m.code LIKE '8%' THEN 'bj' "
+    "       ELSE 'sz' END)) "
+    "  WHEN 'sh' THEN '.SH' WHEN 'sz' THEN '.SZ' WHEN 'bj' THEN '.BJ' "
+    "  ELSE '.' || upper(COALESCE(u.market, substr(u.symbol,1,2))) END"
+)
 
 
 @dataclass
@@ -152,11 +191,98 @@ def contract_ddl(tables: list[str]) -> str:
         if not m:
             raise SystemExit(f"契约中找不到表定义: {table}")
         stmts.append(m.group(0))
+        # 一并带上该表的 CREATE INDEX IF NOT EXISTS（v0.2 stock_industry 有）
+        for idx in re.finditer(
+            r"CREATE INDEX IF NOT EXISTS\s+\w+\s+ON\s+" + re.escape(table) + r"\s*\([^)]*\);",
+            text,
+        ):
+            stmts.append(idx.group(0))
     return "\n".join(stmts)
 
 
 def _columns(conn: sqlite3.Connection, schema: str, table: str) -> list[str]:
     return [r[1] for r in conn.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
+def _master_has(conn: sqlite3.Connection, schema: str, table: str) -> bool:
+    return conn.execute(
+        f"SELECT 1 FROM {schema}.sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone() is not None
+
+
+def _derived_select(table: str, master: str) -> str:
+    """派生的 ``SELECT`` 主体（不含 INSERT 前缀），统计与写入共用同一表达式。"""
+    if table == "stock_meta":
+        return (
+            f"SELECT code || {_SUFFIX_EXPR}, name, {_ST_EXPR}, board "
+            f"FROM {master}.st_stock_universe"
+        )
+    # 一级行业：kind='hy' 每个 node 一个名字；成员按 code 唯一归属（已验证无多归属）
+    return (
+        f"SELECT {_MEMBER_CODE_EXPR}, m.node, s.name "
+        f"FROM {master}.st_sector_member m "
+        f"JOIN (SELECT node, MAX(name) AS name FROM {master}.st_sector_daily "
+        f"      WHERE kind='hy' GROUP BY node) s ON s.node = m.node "
+        f"LEFT JOIN {master}.st_stock_universe u ON u.code = m.code"
+    )
+
+
+def assemble_derived(
+    conn: sqlite3.Connection, table: str, master: str, as_of: str, dry_run: bool
+) -> TableResult:
+    """从旧库主数据派生 stock_meta / stock_industry（裸码补后缀，主键 OR IGNORE）。"""
+    t0 = time.perf_counter()
+    res = TableResult(table=table)
+    needed = ("st_stock_universe",) if table == "stock_meta" else MASTER_SOURCE_TABLES
+    missing = [t for t in needed if not _master_has(conn, master, t)]
+    if missing:
+        raise SystemExit(f"{table}: 主数据源缺表 {missing}")
+
+    cols = "code, name, is_st, board, as_of" if table == "stock_meta" \
+        else "code, sector_code, sector_name, as_of"
+    select = _derived_select(table, master)
+    insert_sql = (
+        f"INSERT OR IGNORE INTO main.{table} ({cols}) "
+        f"SELECT _d.*, ? FROM ({select}) AS _d"
+    )
+    src_n = int(conn.execute(f"SELECT COUNT(*) FROM ({select})").fetchone()[0])
+    # 源主键在派生中唯一；与主库现有 code 交集即会被忽略的行
+    conflict = int(conn.execute(
+        f"SELECT COUNT(*) FROM ({_derived_pk_expr(table, master)} "
+        f"INTERSECT SELECT code FROM main.{table})"
+    ).fetchone()[0])
+    if dry_run:
+        res.written = src_n - conflict
+        res.skipped = conflict
+        res.note = "旧库主数据派生 + INSERT OR IGNORE（as_of=落地时刻）"
+        res.elapsed = time.perf_counter() - t0
+        return res
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        before = conn.total_changes
+        conn.execute(insert_sql, [as_of])
+        inserted = conn.total_changes - before
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    res.written = inserted
+    res.skipped = src_n - inserted
+    res.note = "旧库主数据派生 + INSERT OR IGNORE（as_of=落地时刻）"
+    res.elapsed = time.perf_counter() - t0
+    return res
+
+
+def _derived_pk_expr(table: str, master: str) -> str:
+    """派生结果的主键 ``SELECT``（供统计交集用）。"""
+    if table == "stock_meta":
+        return f"SELECT code || {_SUFFIX_EXPR} FROM {master}.st_stock_universe"
+    return (
+        f"SELECT {_MEMBER_CODE_EXPR} FROM {master}.st_sector_member m "
+        f"JOIN (SELECT DISTINCT node FROM {master}.st_sector_daily "
+        f"      WHERE kind='hy') s ON s.node = m.node "
+        f"LEFT JOIN {master}.st_stock_universe u ON u.code = m.code"
+    )
 
 
 def _count(conn: sqlite3.Connection, schema: str, table: str) -> int:
@@ -266,6 +392,8 @@ def run(
     wait_seconds: float,
     force: bool,
     chunk: int = 200_000,
+    master_source: Path | None = None,
+    as_of: str | None = None,
 ) -> list[TableResult]:
     if not target.exists():
         raise SystemExit(f"目标库不存在: {target}")
@@ -273,6 +401,11 @@ def run(
         raise SystemExit(f"源库不存在: {source}")
     if target.resolve() == source.resolve():
         raise SystemExit("目标库与源库相同，拒绝执行")
+    derived = [t for t in tables if t in DERIVED_TABLES]
+    master = master_source or source
+    if derived and not master.exists():
+        raise SystemExit(f"主数据源不存在: {master}")
+    as_of = as_of or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     evidence = wait_for_idle(target, wait_seconds)
     if evidence:
@@ -284,10 +417,17 @@ def run(
         print(f"[warn] {msg}；--force 继续", file=sys.stderr)
 
     conn = _connect(target)
+    attached: list[str] = []
     try:
         # 源库用 mode=ro 挂载即只读；PRAGMA query_only 是连接级，会连主库一起锁死，勿用。
         conn.execute("ATTACH DATABASE ? AS src",
                      (f"file:{source.resolve().as_posix()}?mode=ro",))
+        attached.append("src")
+        if derived and master.resolve() != source.resolve():
+            conn.execute("ATTACH DATABASE ? AS master",
+                         (f"file:{master.resolve().as_posix()}?mode=ro",))
+            attached.append("master")
+        master_schema = "master" if "master" in attached else "src"
         if not dry_run:
             conn.executescript(contract_ddl(tables))
         results = []
@@ -300,13 +440,18 @@ def run(
                 if not exists:
                     results.append(TableResult(table, note="目标库无此表（dry-run 未建表）"))
                     continue
-            results.append(assemble_table(conn, table, dry_run, chunk))
+            if table in DERIVED_TABLES:
+                results.append(
+                    assemble_derived(conn, table, master_schema, as_of, dry_run))
+            else:
+                results.append(assemble_table(conn, table, dry_run, chunk))
         return results
     finally:
-        try:
-            conn.execute("DETACH DATABASE src")
-        except sqlite3.Error:
-            pass
+        for name in attached:
+            try:
+                conn.execute(f"DETACH DATABASE {name}")
+            except sqlite3.Error:
+                pass
         conn.close()
 
 
@@ -328,6 +473,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true", help="并发写检测到也继续")
     ap.add_argument("--chunk", type=int, default=200_000,
                     help="分块写入行数，默认 200000（每块独立事务，缩短写锁）")
+    ap.add_argument("--master-source", default=None,
+                    help="stock_meta/stock_industry 的主数据源（只读）；省略时用 --source")
+    ap.add_argument("--as-of", default=None,
+                    help="主数据 as_of（默认当前时刻）；仅测试/复现用")
     args = ap.parse_args(argv)
 
     tables = parse_tables(args.tables, args.include_stock_daily)
@@ -338,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
     results = run(
         Path(args.target), Path(args.source), tables,
         args.dry_run, args.wait_seconds, args.force, args.chunk,
+        master_source=Path(args.master_source) if args.master_source else None,
+        as_of=args.as_of,
     )
 
     print(f"{'table':<16}{'written':>10}{'skipped':>10}{'elapsed_s':>11}  note")
