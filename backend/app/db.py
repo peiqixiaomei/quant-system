@@ -57,6 +57,21 @@ SEED_ROWS = [
     ("688001.SH", "2026-12-04", 60.0, 62.0, 59.0, 61.5, 59.00, 600000, 36000000, 4.24, 2.2, 1.0, 0, 0, "2026-12-04 15:30:00"),
 ]
 
+# 老库迁移用：补 source 列前就存在的种子行会被 DEFAULT 'db' 漏标，只能按全字段
+# 元组精确删除。ON CONFLICT DO NOTHING 保证种子行从未被部分覆盖，15 个字段一定
+# 与 SEED_ROWS 逐位相同，所以不会误伤真实行。CAST 显式对齐 DuckDB 列类型
+# （FLOAT/BOOLEAN/TIMESTAMP），避免 float32 与 Python float 比较失效。
+LEGACY_SEED_DELETE_SQL = (
+    "DELETE FROM stock_daily WHERE code=? AND trade_date=CAST(? AS DATE)"
+    " AND open=CAST(? AS FLOAT) AND high=CAST(? AS FLOAT) AND low=CAST(? AS FLOAT)"
+    " AND close=CAST(? AS FLOAT) AND pre_close=CAST(? AS FLOAT)"
+    " AND volume=CAST(? AS BIGINT) AND amount=CAST(? AS FLOAT)"
+    " AND pct_chg=CAST(? AS FLOAT) AND turnover=CAST(? AS FLOAT)"
+    " AND adj_factor=CAST(? AS FLOAT)"
+    " AND is_limit_up=CAST(? AS BOOLEAN) AND is_limit_down=CAST(? AS BOOLEAN)"
+    " AND as_of=CAST(? AS TIMESTAMP)"
+)
+
 SEED_SQL = (
     "INSERT INTO stock_daily(code,trade_date,open,high,low,close,pre_close,volume,"
     "amount,pct_chg,turnover,adj_factor,is_limit_up,is_limit_down,as_of)"
@@ -201,6 +216,13 @@ def _exec_init(conn):
             conn.execute(
                 "ALTER TABLE stock_daily ADD COLUMN source TEXT DEFAULT 'db'"
             )
+        # 老库迁移：补列前存在的行一律标 'db'，其中 8 条种子行会被漏标，
+        # /health 的 seed_rows 就会谎报 0。只在新补列这一次按全字段元组精确删除。
+        try:
+            conn.executemany(LEGACY_SEED_DELETE_SQL, SEED_ROWS)
+            log.info("老库迁移：按种子元组清理残留假数据")
+        except Exception as e:  # 删不掉也不该阻塞启动
+            log.warning("清理老库种子行失败: %s", e)
     for stmt in stmts:
         if is_index(stmt):
             conn.execute(stmt)

@@ -132,6 +132,89 @@ def test_seed_only_when_source_unavailable(tmp_path):
     assert out["health"]["source"] == "seed", out["health"]
 
 
+def _make_legacy_target(path: Path, rows: list[tuple]) -> None:
+    """造一个没有 source 列的老 DuckDB 目标库（补列前就存在的库）。"""
+    duckdb = __import__("duckdb")
+    conn = duckdb.connect(str(path))
+    conn.execute(
+        "CREATE TABLE stock_daily (code VARCHAR, trade_date DATE, open FLOAT,"
+        " high FLOAT, low FLOAT, close FLOAT, pre_close FLOAT, volume BIGINT,"
+        " amount FLOAT, pct_chg FLOAT, turnover FLOAT, adj_factor FLOAT,"
+        " is_limit_up BOOLEAN, is_limit_down BOOLEAN, as_of TIMESTAMP NOT NULL,"
+        " is_st BOOLEAN, PRIMARY KEY (code, trade_date))"
+    )
+    conn.execute("CREATE INDEX idx_stock_daily_date ON stock_daily(trade_date)")
+    for r in rows:
+        conn.execute(
+            "INSERT INTO stock_daily VALUES (?,CAST(? AS DATE),CAST(? AS FLOAT),"
+            "CAST(? AS FLOAT),CAST(? AS FLOAT),CAST(? AS FLOAT),CAST(? AS FLOAT),"
+            "CAST(? AS BIGINT),CAST(? AS FLOAT),CAST(? AS FLOAT),CAST(? AS FLOAT),"
+            "CAST(? AS FLOAT),CAST(? AS BOOLEAN),CAST(? AS BOOLEAN),"
+            "CAST(? AS TIMESTAMP),NULL)",
+            r,
+        )
+    conn.close()
+
+
+def _seed_rows() -> list[tuple]:
+    """导入后端 SEED_ROWS 的纯数据副本（子进程外直接读模块常量）。"""
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app import db as _db
+
+    return list(_db.SEED_ROWS)
+
+
+def test_legacy_target_seed_rows_removed_on_migration(tmp_path):
+    """老库（无 source 列）补列后，8 条种子行必须按元组删掉，真实行同步进来。"""
+    target = tmp_path / "target.duckdb"
+    _make_legacy_target(target, _seed_rows())
+
+    source = tmp_path / "src.db"
+    _make_source(source, [_real_row(10.41)])
+    out = _run_backend(tmp_path, source)
+
+    assert out["health"]["seed_rows"] == 0, out["health"]
+    assert out["health"]["source"] == "db", out["health"]
+    assert round(out["daily"]["rows"][0]["close"], 2) == 10.41, out["daily"]
+    # 4 只虚构代码不该被同步回来，真实 600000.SH 应只剩一行
+    assert _source_counts(target) == {"db": 1}, _source_counts(target)
+    duckdb = __import__("duckdb")
+    conn = duckdb.connect(str(target), read_only=True)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM stock_daily WHERE code='600001.SH'"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_legacy_target_real_rows_survive_migration(tmp_path):
+    """老库只有真实行时，精确删除不得误伤任何一条。"""
+    target = tmp_path / "target.duckdb"
+    real = [
+        ("600519.SH", "2026-12-04", 1700.0, 1710.0, 1690.0, 1705.0, 1695.0,
+         12345, 21000000.0, 0.6, 0.3, 1.0, 0, 0, "2026-12-04 15:30:00"),
+        ("601318.SH", "2026-12-04", 45.0, 46.0, 44.5, 45.5, 44.8,
+         67890, 3100000.0, 1.6, 0.9, 1.0, 0, 0, "2026-12-04 15:30:00"),
+    ]
+    _make_legacy_target(target, real)
+
+    # 源库不可用，避免同步改写；迁移只应补列 + 精确删除种子元组（无匹配）
+    out = _run_backend(tmp_path, tmp_path / "missing.db")
+
+    assert out["health"]["stock_daily_rows"] == 2, out["health"]
+    assert out["health"]["seed_rows"] == 0, out["health"]
+    duckdb = __import__("duckdb")
+    conn = duckdb.connect(str(target), read_only=True)
+    try:
+        codes = {r[0] for r in conn.execute("SELECT code FROM stock_daily").fetchall()}
+        closes = {r[0] for r in conn.execute("SELECT close FROM stock_daily").fetchall()}
+    finally:
+        conn.close()
+    assert codes == {"600519.SH", "601318.SH"}, codes
+    assert any(round(float(c), 1) == 1705.0 for c in closes), closes
+
+
 def test_sync_failure_leaves_no_seed_rows(tmp_path):
     """attach 成功但 stock_daily 同步失败：种子已删，且不得重新灌假数据。"""
     missing = tmp_path / "missing.db"
