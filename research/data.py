@@ -84,14 +84,18 @@ def _sha256(path: Path, chunk: int = 1 << 20) -> str:
 
 
 def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
-    """Read row/date/code counts and checksum from a snapshot (read-only)."""
+    """Read row/date/code counts and checksum from a snapshot (read-only).
+
+    ``sha256`` hashes the bytes of the main database file only.  It is a
+    content fingerprint **only for a single-file snapshot with no WAL**: on a
+    database that is still being written, pending ``-wal`` pages are not part
+    of the main file, so the hash does not cover the visible content.  Files
+    produced by :func:`export_snapshot` satisfy that precondition.
+    """
     p = Path(path)
     con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
     try:
-        rows, codes, start, end = con.execute(
-            "SELECT COUNT(*), COUNT(DISTINCT code), MIN(trade_date), MAX(trade_date) "
-            "FROM stock_daily"
-        ).fetchone()
+        rows, codes, start, end = _counts(con)
     finally:
         con.close()
     stat = p.stat()
@@ -105,6 +109,115 @@ def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
         sha256=_sha256(p),
         size_bytes=stat.st_size,
     )
+
+
+def _counts(con: sqlite3.Connection) -> tuple[int, int, str, str]:
+    rows, codes, start, end = con.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT code), MIN(trade_date), MAX(trade_date) "
+        "FROM stock_daily"
+    ).fetchone()
+    return int(rows), int(codes), str(start), str(end)
+
+
+def _duplicate_keys(con: sqlite3.Connection) -> int:
+    (count,) = con.execute(
+        "SELECT COUNT(*) FROM ("
+        "SELECT code, trade_date FROM stock_daily "
+        "GROUP BY 1, 2 HAVING COUNT(*) > 1)"
+    ).fetchone()
+    return int(count)
+
+
+def _verify_snapshot(
+    dst: Path,
+    before: int,
+    after: int,
+    src: str | Path | None = None,
+) -> None:
+    """Assert that ``dst`` is one consistent snapshot taken during a copy.
+
+    The source may be written while ``VACUUM INTO`` runs, so the export is not
+    expected to match the pre-copy count exactly.  It must instead satisfy:
+
+    * ``before <= dst.rows <= after`` (it contains a point-in-time state);
+    * ``(code, trade_date)`` has no duplicate rows (no torn write);
+    * when ``src`` is given, the snapshot is a *subset* of the post-copy
+      source: ``dst.codes <= src.codes``, ``dst.start >= src.start`` and
+      ``dst.end <= src.end``.  Backfill adds whole stocks, so a snapshot taken
+      mid-copy legitimately lacks the codes and dates written after its point
+      in time; only data the source no longer has is an error.
+
+    Raises :class:`ValueError` with the observed counts otherwise.
+    """
+    info = snapshot_info(dst)
+    rows, codes, start, end = info.rows, info.codes, info.start, info.end
+    con = sqlite3.connect(f"file:{dst.as_posix()}?mode=ro", uri=True)
+    try:
+        duplicates = _duplicate_keys(con)
+    finally:
+        con.close()
+    problems: list[str] = []
+    if not before <= rows <= after:
+        problems.append(f"rows {rows} outside [{before}, {after}]")
+    if duplicates:
+        problems.append(f"{duplicates} duplicate (code, trade_date) keys")
+    if src is not None:
+        src_con = sqlite3.connect(f"file:{Path(src).as_posix()}?mode=ro", uri=True)
+        try:
+            _, src_codes, src_start, src_end = _counts(src_con)
+        finally:
+            src_con.close()
+        if codes > src_codes:
+            problems.append(f"codes {codes} > source {src_codes}")
+        if start < src_start:
+            problems.append(f"start {start} earlier than source {src_start}")
+        if end > src_end:
+            problems.append(f"end {end} later than source {src_end}")
+    if problems:
+        raise ValueError(
+            "snapshot self-check failed: "
+            f"before={before}, dst.rows={rows}, after={after}, "
+            f"duplicate_keys={duplicates}; " + "; ".join(problems)
+        )
+
+
+def export_snapshot(src: str | Path, dst: str | Path) -> SnapshotInfo:
+    """Copy a live SQLite database into an immutable single-file snapshot.
+
+    ``src`` is opened read-only and copied with ``VACUUM INTO``, so no write
+    lock is taken and uncheckpointed WAL pages are folded into ``dst``.  The
+    destination must not exist; it is never overwritten.  Because the source
+    may keep accepting writes during the copy, the exported row count is only
+    required to fall between counts taken immediately before and after the
+    copy; see :func:`_verify_snapshot`.  A failed check deletes ``dst``.
+    """
+    source = Path(src)
+    target = Path(dst)
+    if not source.is_file():
+        raise FileNotFoundError(f"source database not found: {source}")
+    if target.exists():
+        raise FileExistsError(f"destination snapshot already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    con = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+    try:
+        before = _counts(con)[0]
+        con.execute("VACUUM INTO ?", (str(target),))
+    finally:
+        con.close()
+
+    try:
+        after_con = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+        try:
+            after = _counts(after_con)[0]
+        finally:
+            after_con.close()
+        _verify_snapshot(target, before, after, source)
+        info = snapshot_info(target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return info
 
 
 def _coerce_frame(frame: pd.DataFrame) -> pd.DataFrame:
