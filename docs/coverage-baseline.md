@@ -10,8 +10,10 @@ pip install -e ".[dev]"
 python -m pytest tests --cov --cov-report=term-missing
 ```
 
-- 本机实测：Python 3.14.7（项目要求 `>=3.11`；CI 矩阵为 3.11 / 3.12）。
-- 测试规模：**877 passed**，耗时约 70s。
+- 测量环境：CI（Linux，Python 3.11 / 3.12）。本文数字取自 CI 的 coverage 输出，
+  见第 7 节；本机 Windows 3.14 上 `backend/app/db.py` 覆盖率略低（51%），
+  差异来自 duckdb 可用性与路径判断分支，不影响结论。
+- 测试规模：**877 passed**，耗时约 59s（CI）。
 - 覆盖率口径：`source = data, signals, engine, backend, alerts`，
   `omit = tests/*, */__init__.py`（以 `pyproject.toml` 的 `[tool.coverage.run]` 为准；
   旧版本本节的命令带 `-q`，与 `Makefile` 的 `cov` 目标和 CI 不一致，已更正）。
@@ -21,14 +23,14 @@ python -m pytest tests --cov --cov-report=term-missing
 
 | 范围 | 文件数 | 语句数 | 已覆盖 | 覆盖率 |
 | --- | ---: | ---: | ---: | ---: |
-| **TOTAL（data + signals + engine + backend + alerts）** | 91 | 10199 | 8112 | **79.5%** |
+| **TOTAL（data + signals + engine + backend + alerts）** | 91 | 10199 | 8124 | **79.7%** |
 | data | 40 | 4251 | 3100 | 72.9% |
 | engine | 18 | 2602 | 2405 | 92.4% |
 | signals | 7 | 736 | 577 | 78.4% |
-| backend | 14 | 1286 | 902 | **70.1%** |
+| backend | 14 | 1286 | 914 | **71.1%** |
 | alerts | 12 | 1324 | 1128 | 85.2% |
 
-> `backend` 已从 0% 提升到 70.1%：`tests/backend/` 下现有 13 个用例文件
+> `backend` 已从 0% 提升到 71.1%：`tests/backend/` 下现有 13 个用例文件
 > （test_alerts_api / test_auth_rbac / test_batch_api / test_breadth_api / test_contract_live /
 > test_contract_v05 / test_contract_v09 / test_is_st_sync / test_market_api / test_paper_api /
 > test_reports_api / test_risk_api / test_seed_isolation）。`backend/selfcheck.py` 仍为手工脚本，
@@ -116,7 +118,7 @@ python -m pytest tests --cov --cov-report=term-missing
 | signals/view.py | 80% |
 | signals/yiyang_chuansixian.py | 84% |
 
-### backend（70.1%）
+### backend（71.1%）
 
 | 文件 | 覆盖率 |
 | --- | ---: |
@@ -125,7 +127,7 @@ python -m pytest tests --cov --cov-report=term-missing
 | backend/app/batch_api.py | 100% |
 | backend/app/buckets.py | 27% |
 | backend/app/business.py | 97% |
-| backend/app/db.py | 51% |
+| backend/app/db.py | 56% |
 | backend/app/main.py | 82% |
 | backend/app/reports_api.py | 94% |
 | backend/app/risk_api.py | 100% |
@@ -201,23 +203,27 @@ python -m pytest tests --cov --cov-report=term-missing
 
 | 项 | 值 |
 | --- | --- |
-| 测量时间（UTC） | 2026-12-06T03:51Z |
+| 测量时间（UTC） | 2026-12-06T03:57Z（CI run 47605733971） |
 | master commit | `d709f9622162d58ab6d0be2e1994d33c9bf636b7` |
-| Python | 3.14.7 |
+| Python | 3.11.18 / 3.12.16（CI） |
 | 命令 | `python -m pytest tests --cov --cov-report=term-missing` |
-| 测试结果 | 877 passed，70.17s |
+| 测试结果 | 877 passed（3.11 与 3.12 一致） |
 | ruff | `python -m ruff check .` → All checks passed!（ruff 0.17.5） |
+
+> 本表数字取自 CI 的 coverage 输出（Linux，run 47605733971）。本机 Windows 3.14 上
+> `backend/app/db.py` 覆盖率略低（51% vs CI 56%），差异来自 `_duckdb_available()` 的
+> try/import 与 `_is_duckdb_file()` 的路径判断分支，不影响结论。
 
 前后对比（第一版为 2026-12-05T11:21Z，commit `6a973efa`）：
 
 | 指标 | 第一版 | 本次 | 变化 |
 | --- | ---: | ---: | --- |
-| TOTAL 覆盖率 | 69.3% | **79.5%** | +10.2pp |
+| TOTAL 覆盖率 | 69.3% | **79.7%** | +10.4pp |
 | TOTAL 语句数 | 4971 | 10199 | 基数含新增 `alerts` 与后续模块 |
-| backend 覆盖率 | 0.0% | **70.1%** | +70.1pp |
+| backend 覆盖率 | 0.0% | **71.1%** | +71.1pp |
 | backend 语句数 | 368 | 1286 | 新增 auth / jobs / 各 API 模块 |
 | 测试用例数 | 239 | 877 | +638 |
 
 > TOTAL 语句数大幅上升主要来自三处：`source` 增加 `alerts` 包、`backend` 新增 jobs 与
 > auth/business 等模块、`data/quality` 拆出 checks 子包。因此 TOTAL 百分比的提升不能
-> 简单理解为「同一批代码覆盖变好」，但 backend 的 0% → 70.1% 是实打实的补测。
+> 简单理解为「同一批代码覆盖变好」，但 backend 的 0% → 71.1% 是实打实的补测。
