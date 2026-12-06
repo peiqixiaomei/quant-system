@@ -541,6 +541,18 @@ def _sample_limitation_bullet(results: dict[str, Any]) -> str:
     )
 
 
+def _rerun_advice_bullet(results: dict[str, Any]) -> str:
+    """Section-7 rerun advice; full coverage has no backfill left to wait for."""
+    boards = results["sample"]["boards"]
+    total = sum(boards.values())
+    growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
+    if _is_full_coverage(total, growth) and growth:
+        return (
+            "- 字段补齐、样本期延长后按同一代码重跑，先看 test IC 是否维持符号与量级。"
+        )
+    return "- 数据补齐后按同一代码重跑，先看 test IC 是否维持符号与量级。"
+
+
 def render_report(results: dict[str, Any]) -> str:
     snap = results["snapshot"]
     split = results["split"]
@@ -690,7 +702,7 @@ def render_report(results: dict[str, Any]) -> str:
             "",
             "## 7. 下一步建议",
             "",
-            "- 数据补齐后按同一代码重跑，先看 test IC 是否维持符号与量级。",
+            _rerun_advice_bullet(results),
             "- 补市值、历史行业、退市股与涨跌停可成交性字段，再做真正的市值/行业中性化。",
             "- 因子池扩展：量价背离、盈余动量、分析师修正、资金流；每个新因子先固定参数再看 test。",
             "- 增加 block bootstrap 或 Newey-West 标准误，当前 t 值只作描述。",
