@@ -328,17 +328,49 @@ def test_partial_banner_uses_shared_market_size_constant():
     assert "全市场约 5,300 只" in banner
 
 
-def test_st_section_coverage_comes_from_snapshot_counts():
+def test_st_section_coverage_uses_canonical_codes():
     import research.report as report
 
     results = _report_inputs()
     results["sample"]["st_ever_codes"] = 578
     results["snapshot"]["codes"] = 5327
+    results["snapshot"]["codes_canonical"] = 5326
     text = report.render_report(results)
     start = text.index("## 8. ST 事件研究")
     section = text[start:]
-    assert "5327 只中 578 只曾为 ST" in section
+    # 面向用户的覆盖数字一律用映射口径，不用库级 5327。
+    assert "5326 只中 578 只曾为 ST" in section
+    assert "5327 只中" not in section
     assert "约 584" not in section
+
+
+def test_report_never_mixes_library_and_canonical_code_counts_in_one_section():
+    """同一段里不能同时出现 5327（库级）与 5326（映射口径）。"""
+    import research.report as report
+
+    results = _report_inputs()
+    results["snapshot"].update({"codes": 5327, "codes_canonical": 5326, "rows_canonical": 7252512})
+    results["sample"]["boards"] = {"SZ main": 5326}
+    results["sample"]["st_ever_codes"] = 578
+    text = report.render_report(results)
+
+    for heading, next_heading in (
+        ("## 1. 摘要", "## 2. 数据与样本"),
+        ("## 5. 样本局限", "## 6. 复现命令"),
+        ("## 8. ST 事件研究", None),
+    ):
+        start = text.index(heading)
+        end = text.index(next_heading) if next_heading else len(text)
+        section = text[start:end]
+        assert "5326" in section
+        assert "5327" not in section, heading
+    # 第 2 节只有 provenance 那一行允许出现库级 5327，并注明含旧代码。
+    section2 = text[text.index("## 2. 数据与样本") : text.index("## 3. 方法论")]
+    provenance = [ln for ln in section2.splitlines() if "5327" in ln]
+    assert len(provenance) == 1
+    assert "库级原始计数" in provenance[0]
+    assert "含换代码前的旧代码" in provenance[0]
+    assert "映射口径多 1 只" in provenance[0]
 
 
 def test_sample_section_keeps_st_line_when_something_was_excluded():

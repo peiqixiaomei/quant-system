@@ -468,19 +468,32 @@ def _st_section(results: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _canonical_codes(snap: dict[str, Any], sample: dict[str, Any]) -> int:
+    """Mapping-folded code count for every user-facing number in the report.
+
+    ``snap["codes"]`` is the raw library count and still contains the alias
+    ``300114.SZ`` next to ``302132.SZ``; ``codes_canonical`` folds them.  Old
+    result files predate the field, so fall back to the board mix, which is
+    already built from ``MarketData.codes`` (mapped).
+    """
+    value = snap.get("codes_canonical")
+    if value:
+        return int(value)
+    return int(sum(sample.get("boards", {}).values()))
+
+
 def _st_coverage_clause(results: dict[str, Any]) -> str:
     """Describe ``is_st`` coverage from the snapshot, never from a fixed count."""
     sample = results.get("sample", {})
     ever = sample.get("st_ever_codes")
-    total = results.get("snapshot", {}).get("codes")
-    if ever is None or total is None:
+    total = _canonical_codes(results.get("snapshot", {}), sample)
+    if ever is None or not total:
         return "ST 状态为全库逐日标记"
     return f"ST 状态为全库逐日标记（{total} 只中 {ever} 只曾为 ST）"
 
 
 def _board_coverage_bullet(results: dict[str, Any]) -> str:
     """Section-5 board bullet, built from the snapshot instead of fixed claims."""
-    snap = results["snapshot"]
     sample = results["sample"]
     boards = sample["boards"]
     pool_boards = sample["pool_boards"]
@@ -491,7 +504,7 @@ def _board_coverage_bullet(results: dict[str, Any]) -> str:
     pool_other = pool_boards.get("other", 0)
 
     head = (
-        f"- **板块覆盖**：快照 {snap['codes']} 只中，深市主板 "
+        f"- **板块覆盖**：快照 {total} 只中，深市主板 "
         f"{boards.get('SZ main', 0)} 只、沪市主板 "
         f"{boards.get('SH main', 0)} 只、创业板 "
         f"{boards.get('ChiNext', 0)} 只、科创板 "
@@ -558,6 +571,10 @@ def render_report(results: dict[str, Any]) -> str:
     split = results["split"]
     stats = results["label_stats"]
     sample = results["sample"]
+    # 全报告统一用映射口径（换代码去重）；库级原始计数只在第 2 节 provenance
+    # 单列一行，并明确标注「含换代码前的旧代码」，避免同一段里 5326/5327 混用。
+    codes_canonical = _canonical_codes(snap, sample)
+    rows_canonical = snap.get("rows_canonical")
     lines = [
         "# A 股因子研究首轮报告",
         "",
@@ -567,7 +584,7 @@ def render_report(results: dict[str, Any]) -> str:
         *_coverage_banner(results),
         "## 1. 摘要",
         "",
-        f"本轮在快照 {snap['codes']} 只（合格池 {sample['pool_codes']} 只，"
+        f"本轮在快照 {codes_canonical} 只（合格池 {sample['pool_codes']} 只，"
         f"{_boards(sample['pool_boards'])}）、"
         f"{snap['start'][:7]} 至 {snap['end'][:7]} 上检验了 "
         f"{len(results['factors'])} 个因子；"
@@ -581,10 +598,21 @@ def render_report(results: dict[str, Any]) -> str:
         "## 2. 数据与样本",
         "",
         f"- 快照：`{snap['path']}`",
-        f"- 行数 {snap['rows']:,}，股票 {snap['codes']} 只，"
-        f"日期 {snap['start']} ~ {snap['end']}",
+        (
+            f"- 行数 {rows_canonical:,}，股票 {codes_canonical} 只"
+            if rows_canonical is not None
+            else f"- 行数 {snap['rows']:,}，股票 {codes_canonical} 只"
+        )
+        + f"，日期 {snap['start']} ~ {snap['end']}",
         f"- 文件 mtime `{snap['mtime']}`，大小 {snap['size_bytes']:,} 字节",
         f"- sha256 `{snap['sha256']}`",
+        (
+            f"- 库级原始计数（provenance）：行 {snap['rows']:,}、代码 {snap['codes']} 只，"
+            "含换代码前的旧代码（300114.SZ 与 302132.SZ 各算一行），"
+            "因此比上面的映射口径多 1 只；本报告其余数字一律用映射口径。"
+            if snap["codes"] != codes_canonical
+            else f"- 库级原始计数（provenance）：行 {snap['rows']:,}、代码 {snap['codes']} 只。"
+        ),
         f"- 板块构成：深市主板 {sample['boards'].get('SZ main', 0)} 只、"
         f"沪市主板 {sample['boards'].get('SH main', 0)} 只、"
         f"创业板 {sample['boards'].get('ChiNext', 0)} 只、"
@@ -603,7 +631,7 @@ def render_report(results: dict[str, Any]) -> str:
         f"最后观测 ST 状态：ST {sample['ended_last_st']['st']} 只、"
         f"正常 {sample['ended_last_st']['normal']} 只、"
         f"NULL {sample['ended_last_st']['unknown']} 只",
-        f"- 行业覆盖 {results['industry_coverage']}/{snap['codes']} 只、"
+        f"- 行业覆盖 {results['industry_coverage']}/{codes_canonical} 只、"
         f"{results['industry_sectors']} 个板块（当前快照，非历史）",
         f"- train：{split['train_start']} ~ {split['train_end']}（{split['train_days']} 日）；"
         f"test：{split['test_start']} ~ {split['test_end']}（{split['test_days']} 日）；"

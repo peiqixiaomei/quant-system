@@ -29,7 +29,14 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from data.security_map import PRICE_FIELDS, alias_codes, remap_rows, rescale_factors
+from data.security_map import (
+    PRICE_FIELDS,
+    alias_codes,
+    canonical_symbol,
+    remap_rows,
+    rescale_factors,
+    valid_row_sql,
+)
 
 FIELDS = (
     "open",
@@ -53,7 +60,17 @@ class LookaheadError(ValueError):
 
 @dataclass(frozen=True)
 class SnapshotInfo:
-    """Provenance for one immutable SQLite snapshot."""
+    """Provenance for one immutable SQLite snapshot.
+
+    ``rows`` / ``codes`` are **library-level** counts: raw ``stock_daily`` rows and
+    distinct raw codes, including the pre-change alias (``300114.SZ``) that item 74
+    maps onto ``302132.SZ`` downstream. They describe the bytes on disk.
+
+    ``rows_canonical`` / ``codes_canonical`` are the same counts after the security
+    map (item 74 方案③): mirror rows dropped and alias codes folded into the new
+    code. They are what ``MarketData`` / ``DataStore.version()`` see, so any
+    user-facing coverage number must use these to stay comparable with the engine.
+    """
 
     path: str
     rows: int
@@ -63,12 +80,16 @@ class SnapshotInfo:
     mtime: str
     sha256: str
     size_bytes: int
+    rows_canonical: int | None = None
+    codes_canonical: int | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
             "path": self.path,
             "rows": self.rows,
             "codes": self.codes,
+            "rows_canonical": self.rows_canonical,
+            "codes_canonical": self.codes_canonical,
             "start": self.start,
             "end": self.end,
             "mtime": self.mtime,
@@ -98,6 +119,7 @@ def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
     con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
     try:
         rows, codes, start, end = _counts(con)
+        rows_canonical, codes_canonical = _canonical_counts(con)
     finally:
         con.close()
     stat = p.stat()
@@ -110,6 +132,8 @@ def snapshot_info(path: str | os.PathLike[str]) -> SnapshotInfo:
         mtime=datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
         sha256=_sha256(p),
         size_bytes=stat.st_size,
+        rows_canonical=int(rows_canonical),
+        codes_canonical=int(codes_canonical),
     )
 
 
@@ -119,6 +143,26 @@ def _counts(con: sqlite3.Connection) -> tuple[int, int, str, str]:
         "FROM stock_daily"
     ).fetchone()
     return int(rows), int(codes), str(start), str(end)
+
+
+def _canonical_counts(con: sqlite3.Connection) -> tuple[int, int]:
+    """Row/code counts after the security map (item 74 方案③).
+
+    Same rule as :func:`engine.data.DataStore.from_rows`: drop the alias mirror
+    rows via :func:`data.security_map.valid_row_sql`, then fold alias codes onto
+    the new code.  ``GROUP BY code`` keeps this cheap (one row per raw code) and
+    never materializes the full 7M-row table in Python.
+    """
+    where, params = valid_row_sql()
+    per_code = con.execute(
+        f"SELECT code, COUNT(*) FROM stock_daily WHERE {where} GROUP BY code",
+        params,
+    ).fetchall()
+    canonical: dict[str, int] = {}
+    for code, count in per_code:
+        mapped = canonical_symbol(str(code))
+        canonical[mapped] = canonical.get(mapped, 0) + int(count)
+    return sum(canonical.values()), len(canonical)
 
 
 def _duplicate_keys(con: sqlite3.Connection) -> int:

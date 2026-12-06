@@ -260,11 +260,12 @@ def _coverage(
     market_pool_size: int | None = None,
     market_pool_covered: int | None = None,
 ) -> dict[str, Any]:
-    """样本覆盖：与 engine 侧同口径的**库级**判据，回答「这个库回填完了没有」。
+    """样本覆盖：与 engine 侧同口径的**库级（换代码映射后）**判据，回答「这个库回填完了没有」。
 
-    分母 = 库内股票池（``stock_meta`` 行数，``market_pool_size``）；
-    分子 = 库内已有日线的 distinct code 数（``market_pool_covered``，由调用方按全表
-    计数传入）。不用「截至 ``as_of`` 已上市」做分母：回填按股票整段进行，那种分母
+    分母 = 库内股票池（``stock_meta`` 代码按 ``canonical_symbol`` 去重，
+    ``market_pool_size``）；分子 = 库内已有日线的代码数（``market_pool_covered``，全表
+    计数后同样按映射去重，由调用方传入）。两侧同口径，否则 300114.SZ / 302132.SZ 会让
+    分子比分母多 1。不用「截至 ``as_of`` 已上市」做分母：回填按股票整段进行，那种分母
     在回填期会恰好等于分子，比值恒为 1.0，把回填中误判成全量；``stock_meta`` 也没有
     上市日期字段可独立算出时点分母。
 
@@ -355,10 +356,11 @@ def build_daily_review(
 ) -> dict[str, Any]:
     """收盘复盘报告。``pool_rows`` 为当日 limit_up_pool 行（由调用方按 as-of 读取）。
 
-    覆盖判据与 engine 侧同口径（**库级**）：分母 = 库内股票池 ``market_pool_size``
-    （``stock_meta`` 行数），分子 = 库内已有日线的 distinct code 数
-    ``market_pool_covered``（全表计数，由调用方传入）。判据回答的是「库回填完了没有」，
-    不是「当日横截面有多宽」；当日 bars 数单独写在正文里。分母缺失时回退 5327 并注明。
+    覆盖判据与 engine 侧同口径（**库级、换代码映射后**）：分母 = 库内股票池
+    ``market_pool_size``（``stock_meta`` 代码去重），分子 = 库内已有日线的代码数
+    ``market_pool_covered``（全表计数后同样去重，由调用方传入）。判据回答的是「库回填
+    完了没有」，不是「当日横截面有多宽」；当日 bars 数单独写在正文里。分母缺失时回退
+    5327 并注明。
     """
     ctx = MarketContext(dataset, trade_date)
     bars = ctx.bars(trade_date) if ctx.is_trading_day(trade_date) else []
@@ -456,8 +458,8 @@ def build_research(
 ) -> dict[str, Any]:
     """研究报告：当日触发规则的归因 + 历史回放超额/聚类 t。
 
-    回填判据与 ``build_daily_review`` 同口径（库级）：库内已有日线的 distinct code
-    数 / ``market_pool_size``（``stock_meta`` 行数）。
+    回填判据与 ``build_daily_review`` 同口径（库级、换代码映射后）：库内已有日线的
+    代码数（去重） / ``market_pool_size``（``stock_meta`` 代码去重）。
     """
     ctx = MarketContext(dataset, trade_date)
     has_bars = ctx.is_trading_day(trade_date) and bool(ctx.bars(trade_date))
