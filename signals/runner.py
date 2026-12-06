@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from signals.base import DISCLAIMER, SignalError
-from signals.registry import all_signals, describe_all, get
+from signals.registry import describe_all, get
 from signals.view import open_view
 
 ROOT = Path(__file__).resolve().parents[1]

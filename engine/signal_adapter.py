@@ -25,7 +25,7 @@ from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from engine.data import Bar, DataAccess, DataStore, FutureDataError
-from engine.signals import SignalRow, SignalSource, validate_signal_rows
+from engine.signals import SignalRow, validate_signal_rows
 from signals.auxdata import Aux
 from signals.base import LimitUpRow, guard_as_of
 from signals.registry import get as get_signal

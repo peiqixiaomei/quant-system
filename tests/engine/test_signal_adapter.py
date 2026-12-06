@@ -9,7 +9,6 @@ from engine.signals import SignalRow
 from signals.base import AsOfViolation
 from signals.registry import get as get_signal
 from signals.view import open_view
-from tests.engine.conftest import make_bar
 
 SCHEMA = """
 CREATE TABLE stock_daily (

@@ -53,17 +53,10 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # 存量问题白名单：只针对既有文件，新文件仍受完整规则约束。
 # 清理后应逐条删除（见 docs/coverage-baseline.md「ruff 存量」）。
-"backend/app/main.py" = ["F401"]
-"data/canonical/assemble.py" = ["F401", "F541"]
 "data/canonical/verify.py" = ["E402"]
 "data/ingest/sources.py" = ["E741"]
 "engine/report.py" = ["E731"]
 "engine/runner.py" = ["E731"]
-"engine/signal_adapter.py" = ["F401"]
-"signals/longtou_shouyin.py" = ["F401", "F841"]
-"signals/runner.py" = ["F401"]
-"signals/yiyang_chuansixian.py" = ["F401"]
-"tests/engine/test_signal_adapter.py" = ["F401"]
 
 [tool.coverage.run]
 source = ["data", "signals", "engine", "backend", "alerts"]

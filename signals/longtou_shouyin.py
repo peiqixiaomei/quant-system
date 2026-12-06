@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from signals.base import Bar, RunResult, Signal, SignalResult
+from signals.base import Bar, Signal, SignalResult
 
 DIRECTION_LONG = 1
 
@@ -83,7 +83,6 @@ class LongtouShouyin(Signal):
         idx = {d: i for i, d in enumerate(calendar)}
         ti = idx[trade_date]
         window_start_idx = max(0, ti - lookback + 1)
-        window_start = calendar[window_start_idx]
         # 连板序列需要断板前的历史，向后再多取 min_streak+max_wait 个交易日。
         pool_start_idx = max(0, window_start_idx - (min_streak + max_wait + 2))
         pool_start = calendar[pool_start_idx]
