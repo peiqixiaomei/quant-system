@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from alerts.base import AlertError, AsOfViolation
+from data.security_map import canonical_symbol, is_valid_row
 from engine.limits import board_of as _engine_board_of
 from engine.limits import limit_band_pct as _engine_limit_band_pct
 
@@ -84,6 +85,30 @@ def _bar(row: Sequence[object]) -> Bar:
         is_st=_as_bool(row[12]),
         is_limit_up=_as_bool(row[13]),
         is_limit_down=_as_bool(row[14]),
+    )
+
+
+def _remap_bar(bar: Bar) -> Bar:
+    """换代码映射：旧代码改成新代码，其余字段原样（frozen dataclass 需重建）。"""
+    canonical = canonical_symbol(bar.code)
+    if canonical == bar.code:
+        return bar
+    return Bar(
+        code=canonical,
+        trade_date=bar.trade_date,
+        open=bar.open,
+        high=bar.high,
+        low=bar.low,
+        close=bar.close,
+        pre_close=bar.pre_close,
+        volume=bar.volume,
+        amount=bar.amount,
+        pct_chg=bar.pct_chg,
+        turnover=bar.turnover,
+        adj_factor=bar.adj_factor,
+        is_st=bar.is_st,
+        is_limit_up=bar.is_limit_up,
+        is_limit_down=bar.is_limit_down,
     )
 
 
@@ -158,7 +183,11 @@ class Dataset:
     """区间日线 + 交易日历（一次性加载）。"""
 
     def __init__(self, bars: Iterable[Bar], calendar: Sequence[str]) -> None:
-        self.bars = list(bars)
+        # item 74 方案③：换代码映射到新代码并丢弃镜像行，使横截面统计不把同一只票
+        # 双计。``300114.SZ`` 切换日前的行改记为 ``302132.SZ``，之后的行本就没有。
+        self.bars = [
+            _remap_bar(b) for b in bars if is_valid_row(b.code, b.trade_date)
+        ]
         self.calendar = list(calendar)
         self._by_date: dict[str, list[Bar]] = {}
         self._by_code: dict[str, list[Bar]] = {}

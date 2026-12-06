@@ -58,6 +58,13 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
 - 另有 302132.SZ（中航成飞）1,046 行 `adj_factor` 全 NULL，经核实为与 300114.SZ
   完全重复的未复权基准序列（成交量逐日相等，`300114.close / 302132.close ==
   300114.adj_factor`），属**独立的重复数据缺陷，不计入 G14 口径**，文档中仅作例外标注。
+- **补记（2026-12-06，item 74 方案③）**：302132.SZ / 300114.SZ 是同一证券的换代码
+  （切换日 `2025-02-17`，映射方向 `300114.SZ → 302132.SZ`）。处置方式 = **下游按
+  symbol 映射去重**：映射表与行过滤集中在 `data/security_map.py`，在
+  `research/data.py`、`engine/data.py`、`alerts/context.py` 三处构造股票池时接入，
+  映射后 302132 为一条连续序列。**不改库、不删行、不改 `adj_factor`**；
+  `adj_missing` 保持 1,124（其中 1,046 行是换代码继承的真实未复权数据，不是缺失）。
+  **不升版本号，`openapi.yaml` 0.9.0 不变**；`db-schema.sql` 无改动。
 - 证据同步为实测：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`；
   1,124 行 `adj_factor IS NULL` 的 pct_chg 与 close/pre_close 复算差全部 ≤0.01pp。
 - **口径与结论一字未改**（接受为已知残差、派生侧不兜底、巡检 `adj_missing` 保持

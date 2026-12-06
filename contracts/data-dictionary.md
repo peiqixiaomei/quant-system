@@ -109,7 +109,7 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 | G12 | `stock_industry` 只有当前快照（旧库 `st_sector_member` ⋈ `st_sector_daily(kind='hy')`，5025/5327 只有映射，覆盖 94.3%） | 按快照落地，缺失的 302 只无行业 → `scope=sector` 对这些票跳过 | 行业变更极少，前视风险低；但退市/改名股票的映射可能失真 |
 
 | G13 | ~~`paper_order` 只有一列 `trade_date`，成交后原地改写，委托日丢失~~ **v0.8 已修复日期部分** | `order_date` 保存决策日、`fill_date` 保存成交日；旧库由 `paper.migrations.migrate_order_dates` 迁移。`price`/`qty` 仍按 pending=委托值、filled=成交值使用 | 日期可回答「委托日到成交日隔几天」；委托价/成交量与费用仍未单独保留（需 `fill_price/fill_qty/fee`，另案） |
-| G14 | 新股序列**首端** `adj_factor` 为 NULL：全库 **5,327 只中 55 只、共 78 行**（逐只名单见本节末尾「G14 名单」）。源端（Baostock）上市首日/次日不给复权因子，回填逐字复制不会补。另有 302132.SZ（中航成飞）1,046 行 `adj_factor` 全 NULL（2020-09-30 ~ 2025-02-14），系与 300114.SZ（中航电测）完全重复的未复权基准序列（成交量逐日相等、`300114.close / 302132.close == 300114.adj_factor`），属**独立的重复数据缺陷，不计入本口径**，302132 自 2025-02-17 起才有 `adj_factor` | **接受为已知残差，不做派生侧兜底**（2026-12-06 owner 定案）。巡检 `adj_missing` 保持 WARN 可见；派生侧不臆造 1.0 或次行值 | 仅这 78 行的前复权价算不出，且 55 只的 NULL 行均为 `rn=1` 起的连续首端块（最大 `rn=4`），无中段缺失，不破坏后续链：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`；全库 `adj_factor IS NULL` 的 1,124 行 pct_chg 与 close/pre_close 复算差全部 ≤0.01pp（0 行不吻合）。若将来要消，须先改本口径（属契约变更，升版本） |
+| G14 | 新股序列**首端** `adj_factor` 为 NULL：全库 **5,327 只中 55 只、共 78 行**（逐只名单见本节末尾「G14 名单」）。源端（Baostock）上市首日/次日不给复权因子，回填逐字复制不会补。另有 302132.SZ（中航成飞）1,046 行 `adj_factor` 全 NULL（2020-09-30 ~ 2025-02-14），系与 300114.SZ（中航电测）完全重复的未复权基准序列（成交量逐日相等、`300114.close / 302132.close == 300114.adj_factor`），属**独立的重复数据缺陷，不计入本口径**，302132 自 2025-02-17 起才有 `adj_factor` | **接受为已知残差，不做派生侧兜底**（2026-12-06 owner 定案）。巡检 `adj_missing` 保持 WARN 可见；派生侧不臆造 1.0 或次行值。**302132.SZ 段按方案③ 下游映射去重处置**（见下） | 仅这 78 行的前复权价算不出，且 55 只的 NULL 行均为 `rn=1` 起的连续首端块（最大 `rn=4`），无中段缺失，不破坏后续链：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`；全库 `adj_factor IS NULL` 的 1,124 行 pct_chg 与 close/pre_close 复算差全部 ≤0.01pp（0 行不吻合）。若将来要消，须先改本口径（属契约变更，升版本） |
 
 **G14 名单**（55 只 / 78 行，格式 `code 首行日期 缺失行数`；均为序列首端连续块）：
 
@@ -136,6 +136,25 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
 ```
 
 > 例外：302132.SZ 的 1,046 行（2020-09-30 ~ 2025-02-14）不在上表，属重复序列缺陷，另案跟踪。
+
+**302132.SZ 处置（方案③：下游按 symbol 映射去重，2026-12-06 owner 定案）**
+
+- 事实：302132.SZ（中航成飞）与 300114.SZ（中航电测）是同一家公司的**换代码**，
+  不是两只独立证券。Baostock `query_stock_basic`：300114 `outDate=2025-02-17`、
+  `status=0`；302132 `outDate` 空、`status=1`。
+- **映射方向**：`300114.SZ → 302132.SZ`，**切换日 `2025-02-17`**（302132 首个有
+  `adj_factor` 的交易日）。映射表唯一来源：`data/security_map.py`
+  的 `SECURITY_CODE_CHANGES`。
+- **行口径**（下游，不改库）：`302132.SZ` 只保留 `trade_date >= 2025-02-17` 的行
+  （之前的 1,046 行是 300114 的未复权镜像，丢弃）；`300114.SZ` 只保留
+  `trade_date < 2025-02-17` 的行（之后本无行）；其余代码全部保留。映射后 302132.SZ
+  是一条从 2020-09-30 起的连续序列：历史来自 300114，2025-02-17 起来自 302132。
+- **`adj_missing` 维持 1,124**：其中 1,046 行是换代码继承的真实未复权数据
+  （`300114.close / 302132.close == 300114.adj_factor`，逐日 volume/amount 相等），
+  不是回填缺失；其余 78 行是 G14 新股首端缺失。巡检口径不变（item 75/83 范围）。
+- **不升契约版本**：不改 schema、不删行、不改 `adj_factor`，`openapi.yaml` 保持
+  `0.9.0`。接入口：`research/data.py`（`MarketData` 载入）、`engine/data.py`
+  （`DataStore.from_rows`）、`alerts/context.py`（`Dataset`）。
 
 ## 版本变更
 
