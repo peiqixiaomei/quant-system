@@ -72,20 +72,14 @@ def load_pool_rows(db_path: str | Path, trade_date: str) -> list[dict[str, Any]]
 
 
 def load_market_pool_size(db_path: str | Path) -> int | None:
-    """库内股票池大小（``stock_meta`` 行数）；库/表缺失时返回 None。
+    """库内股票池大小（``stock_meta`` 行数）；库/表缺失或为空时返回 None。
 
-    只读计数，用于判断当日 bars 是否已覆盖全市场（回填是否完成）。
+    只读计数，与 ``engine.report.market_pool_codes`` 共用同一实现，保证 engine
+    与 alerts 两侧的全量判据分母口径一致。
     """
-    conn = _read_only(db_path)
-    if conn is None:
-        return None
-    try:
-        if not _has_table(conn, "stock_meta"):
-            return None
-        row = conn.execute("SELECT COUNT(*) FROM stock_meta").fetchone()
-        return int(row[0]) if row else None
-    finally:
-        conn.close()
+    from engine.report import market_pool_codes
+
+    return market_pool_codes(db_path)
 
 
 def load_alert_day(alerts_db: str | Path, trade_date: str) -> DayResult | None:

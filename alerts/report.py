@@ -29,7 +29,7 @@ from alerts.context import (
     touched_up,
 )
 from alerts.engine import DayResult, run_day
-from engine.report import coverage_ratio, is_full_coverage
+from engine.report import FULL_MARKET_CODES, coverage_ratio, is_full_coverage
 
 SCHEMA_VERSION = "1.0"
 REPORT_TYPES = ("daily_review", "research")
@@ -244,6 +244,16 @@ def _signals_section(signal_runs: Sequence[dict[str, Any]] | None) -> dict[str, 
     return {"provided": True, "note": None, "items": items}
 
 
+def _covered_codes(dataset: Dataset, as_of: str) -> int:
+    """截至 ``as_of``（含）至少有一根 bar 的 distinct code 数。
+
+    不用 ``Dataset.all_codes()``：``Dataset`` 可能含 ``as_of`` 之后的行（回放窗口
+    共用同一份数据），直接计数会把未来才出现的代码算进分母，破坏无未来函数约束。
+    """
+    d = str(as_of)[:10]
+    return len({b.code for b in dataset.bars if b.trade_date <= d})
+
+
 def _risk_notes(
     breadth: dict[str, Any],
     ladder: dict[str, Any],
@@ -251,6 +261,7 @@ def _risk_notes(
     bars: Sequence[Bar],
     market_mean: float | None,
     market_pool_size: int | None = None,
+    covered_codes: int | None = None,
 ) -> list[str]:
     notes: list[str] = []
     price = ladder["price_check"]
@@ -276,15 +287,26 @@ def _risk_notes(
         )
     if market_mean is not None:
         notes.append(f"全市场等权平均涨跌幅 {market_mean:+.2f}%。")
-    if is_full_coverage(len(bars), market_pool_size):
+    covered = covered_codes or 0
+    fallback = not market_pool_size
+    pool = FULL_MARKET_CODES if fallback else market_pool_size
+    ratio = coverage_ratio(covered, pool)
+    if is_full_coverage(covered, pool):
         notes.append(
-            f"样本覆盖：当日 {len(bars)} 只（全市场 {market_pool_size} 只，"
-            f"pct_chg 非空 {breadth['sample']} 只），横截面统计基于全市场股票池。"
+            f"样本覆盖：库内覆盖 {covered} 只 / 全市场 {pool} 只（{ratio * 100:.1f}%）；"
+            f"当日有行情 {len(bars)} 只（pct_chg 非空 {breadth['sample']} 只），"
+            "其余为长期停牌/退市，历史行仍在库。横截面统计基于全市场股票池。"
         )
     else:
         notes.append(
-            f"样本覆盖：当日 {len(bars)} 只（pct_chg 非空 {breadth['sample']} 只），"
+            f"样本覆盖：库内覆盖 {covered} 只 / 全市场 {pool} 只（{ratio * 100:.1f}%），"
+            f"当日有行情 {len(bars)} 只（pct_chg 非空 {breadth['sample']} 只）；"
             "stock_daily 仍在回填，横截面统计有偏，结论在数据补齐后需重跑。"
+        )
+    if fallback:
+        notes.append(
+            f"全市场分母为回退值：库内 stock_meta 缺失或为空，分母回退为历史常量 {pool} 只，"
+            "覆盖率判断可能失真，需以库内主数据为准复核。"
         )
     notes.append("报告为研究参考，不可执行；未回测，不构成投资建议。")
     return notes
@@ -301,8 +323,10 @@ def build_daily_review(
 ) -> dict[str, Any]:
     """收盘复盘报告。``pool_rows`` 为当日 limit_up_pool 行（由调用方按 as-of 读取）。
 
-    ``market_pool_size`` 为库内股票池大小（``stock_meta`` 行数）；与当日 bars 数
-    比较判断回填是否完成，未提供时按「仍在回填」输出警示。
+    ``market_pool_size`` 为库内股票池大小（``stock_meta`` 行数）。判据按**库级
+    覆盖**：分子 = 截至 ``trade_date`` 有 bar 的 distinct code 数，分母 =
+    ``market_pool_size``。不用当日 bars 数做分子：长期停牌/退市代码当日没有 bar，
+    但历史行仍在库。未提供分母时回退 5327 并注明。
     """
     ctx = MarketContext(dataset, trade_date)
     bars = ctx.bars(trade_date) if ctx.is_trading_day(trade_date) else []
@@ -349,6 +373,7 @@ def build_daily_review(
                 bars,
                 ctx.market_mean_pct(trade_date),
                 market_pool_size,
+                _covered_codes(dataset, trade_date),
             ),
         }
     )
@@ -397,7 +422,11 @@ def build_research(
     replay_window: dict[str, Any] | None = None,
     market_pool_size: int | None = None,
 ) -> dict[str, Any]:
-    """研究报告：当日触发规则的归因 + 历史回放超额/聚类 t。"""
+    """研究报告：当日触发规则的归因 + 历史回放超额/聚类 t。
+
+    回填判据与 ``build_daily_review`` 同口径：截至 ``trade_date`` 的 distinct code
+    数 / ``market_pool_size``（``stock_meta`` 行数）。
+    """
     ctx = MarketContext(dataset, trade_date)
     has_bars = ctx.is_trading_day(trade_date) and bool(ctx.bars(trade_date))
     day = day_result or (
@@ -449,14 +478,25 @@ def build_research(
     untriggered = sorted(rid for rid in all_rules() if rid not in triggered)
     content = _base("research", trade_date, True, None)
     n_bars = len(ctx.bars(trade_date))
-    if is_full_coverage(n_bars, market_pool_size):
+    covered = _covered_codes(dataset, trade_date)
+    fallback = not market_pool_size
+    pool = FULL_MARKET_CODES if fallback else market_pool_size
+    ratio = coverage_ratio(covered, pool)
+    if is_full_coverage(covered, pool):
         coverage_note = (
-            f"样本覆盖 {n_bars} 只（全市场 {market_pool_size} 只，"
-            f"{coverage_ratio(n_bars, market_pool_size) * 100:.1f}%），"
+            f"样本覆盖：库内覆盖 {covered} 只 / 全市场 {pool} 只（{ratio * 100:.1f}%）；"
+            f"当日有行情 {n_bars} 只，其余为长期停牌/退市，历史行仍在库。"
             "回放窗口基于全市场股票池。"
         )
     else:
-        coverage_note = "stock_daily 仍在回填，回放窗口样本不足全市场，结论在数据补齐后需重跑。"
+        coverage_note = (
+            f"样本覆盖：库内覆盖 {covered} 只 / 全市场 {pool} 只（{ratio * 100:.1f}%），"
+            "stock_daily 仍在回填，回放窗口样本不足全市场，结论在数据补齐后需重跑。"
+        )
+    if fallback:
+        coverage_note += (
+            f" 全市场分母为回退值：库内 stock_meta 缺失或为空，分母回退为历史常量 {pool} 只。"
+        )
     content.update(
         {
             "t_method": T_METHOD,

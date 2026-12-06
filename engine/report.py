@@ -248,7 +248,12 @@ def run_suite(db: str, start: str = START, end: str = END, aux_db: str | None = 
             "aux_db": aux_db,
             "degraded": not (aux.has_st and aux.has_industry),
         },
-        "data_version": store.version(),
+        "data_version": {
+            **store.version(),
+            # 库内股票池大小（stock_meta 行数），全量判据的分母；为 None 时报告回退
+            # 到 FULL_MARKET_CODES 并注明回退原因。
+            "pool_codes": market_pool_codes(db),
+        },
         "load_seconds": load_seconds,
         "total_seconds": round(time.time() - t0, 1),
         "results": results,
@@ -596,10 +601,36 @@ def _pct(x: float | None) -> str:
     return "—" if x is None else f"{x * 100:.2f}%"
 
 
-# 全市场股票数：T7 旧库实测 5327 只（sh/sz，不含北交所），也是全量回填后的池大小。
-# 报告据此判断「股票池是否仍在回填」：codes 达到全量的 99% 即视为全量。
+# 全市场股票数的**回退常量**：T7 旧库 stock_meta 实测 5327 只（sh/sz，不含北交所）。
+# 报告优先用 payload 里实测的库内股票池大小（``data_version["pool_codes"]``，由
+# run_suite 只读查询 canonical 库的 ``stock_meta`` 行数）；只有 stock_meta 表不存在
+# 或计数为 0 时才回退到本常量，并在正文注明这是回退值。本常量只是历史快照，
+# 新股上市/退市会让它漂移，不能当作当前事实。
 FULL_MARKET_CODES = 5327
 FULL_COVERAGE_THRESHOLD = 0.99
+
+
+def market_pool_codes(db_path: str | Path) -> int | None:
+    """库内股票池大小：``stock_meta`` 行数（只读）。
+
+    全量判据的分母。``stock_meta`` 缺失或为空时返回 None，调用方回退到
+    ``FULL_MARKET_CODES`` 并在报告中说明回退原因。alerts 侧复用本函数，
+    保证两处口径一致。
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return None
+    conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    try:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_meta'"
+        ).fetchone() is None:
+            return None
+        row = conn.execute("SELECT COUNT(*) FROM stock_meta").fetchone()
+        count = int(row[0]) if row else 0
+        return count or None
+    finally:
+        conn.close()
 
 
 def coverage_ratio(covered: int | None, pool_size: int | None) -> float:
@@ -1205,8 +1236,13 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
             "两版并列，用于量化 ST 剔除到底影响多少。"
         )
     a("")
-    ratio = coverage_ratio(dv["codes"], FULL_MARKET_CODES)
-    full = is_full_coverage(dv["codes"], FULL_MARKET_CODES)
+    # 分母优先用 run_suite 从 canonical 库实测的 stock_meta 行数；只有该表缺失或为
+    # 空（pool_codes 为 None）时才回退到历史常量，并在正文注明回退原因。
+    pool_codes = dv.get("pool_codes")
+    fallback = not pool_codes
+    pool_size = FULL_MARKET_CODES if fallback else pool_codes
+    ratio = coverage_ratio(dv["codes"], pool_size)
+    full = is_full_coverage(dv["codes"], pool_size)
     if full:
         a("## 样本说明：全量数据")
     else:
@@ -1219,17 +1255,23 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
         + (f"，**区间内可用 {in_range} 只**（见第 7、8 节）" if in_range else "")
         + "。"
     )
+    if fallback:
+        a(
+            "- **全市场分母为回退值**：库内 `stock_meta` 缺失或为空，"
+            f"分母回退为历史常量 {FULL_MARKET_CODES} 只（T7 旧库实测值），"
+            "覆盖率判断可能失真，需以库内主数据为准复核。"
+        )
     if full:
         a(
             "- **canonical 库的 `stock_daily` 已全量回填**：本次回测覆盖 "
-            f"{dv['codes']} 只股票（全市场 {FULL_MARKET_CODES} 只，覆盖 "
+            f"{dv['codes']} 只股票（全市场 {pool_size} 只，覆盖 "
             f"{ratio * 100:.1f}%），日期范围 `{dv['first_date']} ~ {dv['last_date']}`。"
             "命中数、批次与基准都建立在全市场股票池上。"
         )
     else:
         a(
             "- **canonical 库的 `stock_daily` 仍在后台回填**：当前样本只覆盖 "
-            f"{dv['codes']} 只股票（全市场 {FULL_MARKET_CODES} 只，覆盖 "
+            f"{dv['codes']} 只股票（全市场 {pool_size} 只，覆盖 "
             f"{ratio * 100:.1f}%），远小于全市场。"
             "因此本报告的命中数、批次、基准都建立在残缺股票池上。"
         )
