@@ -174,9 +174,9 @@ python -m pytest tests --cov --cov-report=term-missing
 ## 5. ruff 存量问题（2026-12-06 已清零）
 
 **现状：无任何豁免。** `[tool.ruff.lint] ignore = ["E501"]` 与整个
-`[tool.ruff.lint.per-file-ignores]` 节均已删除，`select = ["E","F","W"]` 现在对全仓
-无豁免生效（`pyproject.toml` 只剩 `line-length = 100` 与 `extend-exclude`）。
-`ruff check .` **全绿**，CI 双绿。
+`[tool.ruff.lint.per-file-ignores]` 节均已删除。`[tool.ruff]` 只剩 `line-length`、
+`target-version`、`extend-exclude`，`[tool.ruff.lint]` 只剩 `select = ["E","F","W"]`，
+无任何 ignore。`ruff check .` **全绿**，CI 双绿。
 
 清零由 PR #41 完成（master `7fd0283c`，2026-12-06 04:04:58Z 合入，CI run 47606426571）。
 
@@ -199,7 +199,8 @@ python -m pytest tests --cov --cov-report=term-missing
 - **F401：7 处**，比基线多 1 处 —— `tests/engine/test_signal_adapter.py:12` 也在豁免表里，
   基线表的「6」漏算了这一处测试文件。
 - **E731：4 处**，`engine/report.py` 是两处（:136、:346），不是基线写的 :92 一处。
-- F541 / E741 / E402 / F841 与基线一致（2 / 1 / 1 / 1）。
+- F541 / E741 / E402 / F841 数量与基线一致（2 / 1 / 1 / 1）；其中 E741 实测在
+  `data/ingest/sources.py:130`（基线表写的是 :129，行号有 1 行偏差）。
 
 合计 **116 处**，分布在 **51** 个文件（alerts 6、backend 3、data 18、deploy 1、engine 5、
 research 4、signals 3、tests 11；含基线表未列的 `tests/`、`research/`、`deploy/` 目录）。
