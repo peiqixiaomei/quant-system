@@ -1,4 +1,4 @@
--- DB schema v0.8（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
+-- DB schema v0.9（B5/B1 共同维护；行情库 DuckDB/SQLite，业务库 SQLite）
 -- 约定：所有时间用 DATE/TIMESTAMP；as_of 用于防未来函数。
 --
 -- v0.8 并入 v0.5 草稿（paper_order 日期拆分）：

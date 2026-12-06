@@ -57,11 +57,11 @@ alerts/
 **涨停/跌停判定不依赖数据源标记。** 回填期 `is_limit_up/is_limit_down` 有缺口
 （2026-12-01 涨停：复算 25 家、标记 21 家；2026-12-04 跌停：复算 22 家、标记 19 家），统一按
 `前收 × (1 ± 幅度)` 四舍五入到分（`Decimal ROUND_HALF_UP`，非银行家舍入）复算；
-幅度：主板 ST 5%，创业板/科创板 20%，北交所 30%，非 ST 主板 10%。`is_st` 未知时按非 ST。
-主板 ST 例外：**2026-07-06 起涨跌幅限制由 5% 放宽到 10%，沪深同断点**（沪深交易所
-2026 年修订《交易规则》；canonical 与 `limit_up_pool` 双侧实测验证）。`limit_rate`
-按 `Bar.trade_date` 判定断点，断点前（`< 2026-07-06`）按 5%、断点当天起按 10%；
-不传日期时按最新规则。口径唯一来源 `engine.limits.limit_band_pct`。
+幅度：非 ST 主板 10%，主板 ST 2026-07-06 前 5%、当天起 10%（沪深同断点），
+创业板/科创板 20%，北交所 30%。`is_st` 未知时按非 ST。
+断点依据沪深交易所 2026 年修订《交易规则》，canonical 与 `limit_up_pool` 双侧实测验证；
+`limit_rate` 按 `Bar.trade_date` 判定，不传日期时按最新规则。口径唯一来源
+`engine.limits.limit_band_pct`。
 
 **容差注意。** 本模块封板/触板判定容差为半分钱（0.005 元，`_TOL`），与数据层
 `0.011`（`data/quality`、`data/migrate`）和撮合层 `0.0051`（`engine.limits.TICK_EPS`）
