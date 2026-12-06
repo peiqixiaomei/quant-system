@@ -460,12 +460,66 @@ def _st_section(results: dict[str, Any]) -> list[str]:
     lines.extend(
         [
             "",
-            "事件样本以 20 日窗口计存在重叠，且 ST 状态在库中只有约 584 只完整历史，"
+            f"事件样本以 20 日窗口计存在重叠，且 {_st_coverage_clause(results)}，"
             "因此只作描述，不作统计推断。",
             "",
         ]
     )
     return lines
+
+
+def _st_coverage_clause(results: dict[str, Any]) -> str:
+    """Describe ``is_st`` coverage from the snapshot, never from a fixed count."""
+    sample = results.get("sample", {})
+    ever = sample.get("st_ever_codes")
+    total = results.get("snapshot", {}).get("codes")
+    if ever is None or total is None:
+        return "ST 状态为全库逐日标记"
+    return f"ST 状态为全库逐日标记（{total} 只中 {ever} 只曾为 ST）"
+
+
+def _board_coverage_bullet(results: dict[str, Any]) -> str:
+    """Section-5 board bullet, built from the snapshot instead of fixed claims."""
+    snap = results["snapshot"]
+    sample = results["sample"]
+    boards = sample["boards"]
+    pool_boards = sample["pool_boards"]
+    total = sum(boards.values())
+    growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
+    pool_growth = pool_boards.get("ChiNext", 0) + pool_boards.get("STAR", 0)
+    other = boards.get("other", 0)
+    pool_other = pool_boards.get("other", 0)
+
+    head = (
+        f"- **板块覆盖**：快照 {snap['codes']} 只中，深市主板 "
+        f"{boards.get('SZ main', 0)} 只、沪市主板 "
+        f"{boards.get('SH main', 0)} 只、创业板 "
+        f"{boards.get('ChiNext', 0)} 只、科创板 "
+        f"{boards.get('STAR', 0)} 只"
+    )
+    if other:
+        head += f"，另有 {other} 只代码无法识别板块"
+    head += (
+        f"；合格池 {sample['pool_codes']} 只中，成长板块"
+        f"（创业板 + 科创板）{pool_growth} 只"
+    )
+    if pool_other:
+        head += f"、无法识别板块 {pool_other} 只"
+    head += "。"
+
+    if sample["all_null_st_codes"] == 0:
+        st_clause = "`is_st` 全库无 NULL，ST 结论覆盖全部样本"
+    else:
+        st_clause = (
+            f"`is_st` 有 {sample['all_null_st_codes']} 只全空"
+            f"（{_boards(sample['all_null_st_boards'])}），ST 结论只覆盖有历史的部分"
+        )
+
+    if _is_full_coverage(total, growth) and growth:
+        tail = "成长板块无系统性缺失，但结论仍受幸存者偏差与样本期限制，不能外推到快照之外的股票。"
+    else:
+        tail = "成长板块覆盖不足，结论不能外推到全 A 股，尤其不能代表成长/科技板块。"
+    return f"{head}{st_clause}。{tail}"
 
 
 def render_report(results: dict[str, Any]) -> str:
@@ -578,20 +632,14 @@ def render_report(results: dict[str, Any]) -> str:
             "",
             "## 5. 样本局限（必读）",
             "",
-            f"- **板块覆盖不全**：快照 {snap['codes']} 只中，深市主板 "
-            f"{sample['boards'].get('SZ main', 0)} 只、沪市主板 "
-            f"{sample['boards'].get('SH main', 0)} 只、创业板 "
-            f"{sample['boards'].get('ChiNext', 0)} 只、科创板 "
-            f"{sample['boards'].get('STAR', 0)} 只；非深市主板样本的 `is_st` 全空，"
-            f"合格池 {sample['pool_codes']} 只中非深市主板 "
-            f"{sample['pool_codes'] - sample['pool_boards'].get('SZ main', 0)} 只。"
-            "因此结论不能外推到全 A 股，尤其不能代表成长/科技板块。",
+            _board_coverage_bullet(results),
             "- **幸存者偏差**：股票名单仍取自当前在市列表，已退市股票不在池内，"
             "任何因子都会显得偏好；面板并非纯存活样本"
             f"（{sample['ended_early']} 只在快照结束前中断，其中 "
             f"{sample['ended_last_st']['st']} 只最后观测为 ST，"
             "与退市/长期停牌一致），但名单层面的偏差依然存在。",
-            f"- 当前合格池只有 {sample['pool_codes']} 只、回填仍在进行，横截面窄、时间短；"
+            f"- 当前合格池 {sample['pool_codes']} 只、样本期 "
+            f"{snap['start'][:7]} 至 {snap['end'][:7]}，test 窗口仍短；"
             "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。",
             "- 未考虑涨跌停不可成交、停牌与冲击成本；交易成本只做了按换手线性计费的"
             "敏感性表（5/10/20/30bp 单边），未建模冲击成本、借券费用与滑点，"

@@ -123,10 +123,18 @@ def _label_stats(market: MarketData, config: EvalConfig) -> dict[str, float]:
 
 
 def _board(code: str) -> str:
+    """Classify a code by its exchange prefix.
+
+    ChiNext uses the ``300``/``301``/``302`` prefixes (the 2020 registration
+    reform added ``301`` and ``302``), not just ``300``.  The prefix rule is
+    preferred over ``stock_meta.board`` because it needs no extra query and
+    was verified to agree with that column on the 2026-12-06 snapshot
+    (``300``/``301``/``302`` -> ``chinext``, ``688`` -> ``star``).
+    """
     head = code[:6]
     if head.startswith(("000", "001", "002", "003")):
         return "SZ main"
-    if head.startswith("300"):
+    if head.startswith(("300", "301", "302")):
         return "ChiNext"
     if head.startswith(("600", "601", "603", "605")):
         return "SH main"
@@ -164,6 +172,7 @@ def _sample_composition(market: MarketData) -> dict[str, object]:
         "pool_boards": boards[pool_ever.values].value_counts().to_dict(),
         "st_null_rows": int(market.frame["is_st"].isna().sum()),
         "all_null_st_codes": int(all_null.sum()),
+        "st_ever_codes": int(st.eq(1).any(axis=0).sum()),
         "all_null_st_boards": boards[all_null.values].value_counts().to_dict(),
         "ended_early": int(ended.sum()),
         "ended_last_st": {
