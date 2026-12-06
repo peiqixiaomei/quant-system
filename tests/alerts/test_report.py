@@ -229,6 +229,66 @@ def test_missing_stock_meta_falls_back_to_constant(dataset):
     assert "仍在回填" in notes
 
 
+def test_library_level_coverage_judges_backfilled(dataset):
+    """库级口径：分子传库内全表 distinct code，历史日也判全量（不再误报回填）。"""
+    ds, _, _ = dataset()
+    for builder in (build_daily_review, build_research):
+        rep = builder(
+            ds, TRADE_DATE, day_result=_day(), market_pool_size=2,
+            **({"pool_rows": []} if builder is build_daily_review else {}),
+            market_pool_covered=2,
+        )
+        notes = " ".join(rep["risk_notes"])
+        assert "库内覆盖 2 只 / 全市场 2 只（100.0%）" in notes
+        assert "仍在回填" not in notes
+        assert "数据补齐后" not in notes
+
+
+def test_library_level_coverage_flags_partial_snapshot(dataset):
+    """区分力：stock_meta 5327 + stock_daily 仅 1 只 → 仍判回填中，比值明显 <0.99。"""
+    ds, _, _ = dataset()
+    rep = build_daily_review(
+        ds, TRADE_DATE, day_result=_day(), pool_rows=[],
+        market_pool_size=5327, market_pool_covered=1,
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "库内覆盖 1 只 / 全市场 5327 只（0.0%）" in notes
+    assert "仍在回填" in notes
+    assert "数据补齐后需重跑" in notes
+    from engine.report import coverage_ratio
+
+    assert coverage_ratio(1, 5327) < 0.99
+    assert coverage_ratio(1400, 5327) < 0.99  # 回填中途快照（按股票整段补）
+
+
+def test_build_and_store_uses_library_level_coverage(make_db, tmp_path):
+    """落库路径：stock_meta 5327 与库内 distinct code 全表计数决定判据，不看当日 bars。"""
+
+    def fill(b):
+        b.flat(BASE, ["2025-01-06", "2025-01-07", "2025-01-08"], price=10.0)
+        b.bar("600001.SH", "2025-01-08", close=11.0, pre_close=10.0)
+
+    market = make_db(fill)
+    conn = sqlite3.connect(market)
+    try:
+        conn.execute("CREATE TABLE stock_meta (code TEXT PRIMARY KEY, as_of TEXT)")
+        conn.executemany(
+            "INSERT INTO stock_meta VALUES (?, ?)",
+            [(c, "2026-12-05 00:00:00") for c in ("600000.SH", "600001.SH")],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    stored = build_and_store(
+        "2025-01-08", market, alerts_db=tmp_path / "missing.sqlite",
+        out_db=tmp_path / "reports.sqlite", include_signals=False,
+    )
+    notes = " ".join(stored["content"]["risk_notes"])
+    assert "库内覆盖 2 只 / 全市场 2 只（100.0%）" in notes
+    assert "仍在回填" not in notes
+    assert "当日有行情 2 只" in notes
+
+
 def test_load_market_pool_size_reads_stock_meta(make_db, tmp_path):
     from alerts.reports import load_market_pool_size
 
@@ -248,6 +308,19 @@ def test_load_market_pool_size_reads_stock_meta(make_db, tmp_path):
     finally:
         conn.close()
     assert load_market_pool_size(path) == 3
+
+
+def test_load_market_pool_covered_counts_distinct_codes(make_db):
+    from alerts.reports import load_market_pool_covered
+
+    def fill(b):
+        b.flat(BASE, ["2025-01-06", "2025-01-07"], price=10.0)
+        b.bar("600001.SH", "2025-01-07", close=11.0, pre_close=10.0)
+
+    path = make_db(fill)
+    # 全表 distinct code：与 trade_date 无关（库级判据的分子）。
+    assert load_market_pool_covered(path) == 2
+    assert load_market_pool_covered("missing.db") is None
 
 
 # ---------------------------------------------------------------- 空数据日
