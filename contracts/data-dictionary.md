@@ -149,12 +149,19 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
   （之前的 1,046 行是 300114 的未复权镜像，丢弃）；`300114.SZ` 只保留
   `trade_date < 2025-02-17` 的行（之后本无行）；其余代码全部保留。映射后 302132.SZ
   是一条从 2020-09-30 起的连续序列：历史来自 300114，2025-02-17 起来自 302132。
+- **拼接复权对齐**：两段复权基准不同（旧段末 `adj_factor=1.0` 即原始价，新段首
+  `adj_factor=0.986265` 即 qfq 价），只改 code 会在切换日造出 `-7.07%` 的虚假跳空
+  （真实 `pct_chg=-5.78%`）。故旧段按 `k = 0.986265` 重标：`open/high/low/close/
+  pre_close` 与 `adj_factor` 同乘 k，`volume/amount/turnover/pct_chg` 不动。重标后
+  qfq 序列连续（拼接点收益与 `pct_chg` 一致）、`adj_factor` 单调不减，
+  `engine.data.DataStore.validate_adj_factor` 可通过。
 - **`adj_missing` 维持 1,124**：其中 1,046 行是换代码继承的真实未复权数据
   （`300114.close / 302132.close == 300114.adj_factor`，逐日 volume/amount 相等），
   不是回填缺失；其余 78 行是 G14 新股首端缺失。巡检口径不变（item 75/83 范围）。
 - **不升契约版本**：不改 schema、不删行、不改 `adj_factor`，`openapi.yaml` 保持
   `0.9.0`。接入口：`research/data.py`（`MarketData` 载入）、`engine/data.py`
-  （`DataStore.from_rows`）、`alerts/context.py`（`Dataset`）。
+  （`DataStore.from_rows`）、`alerts/context.py`（`Dataset`）、`signals/view.py`
+  （`MarketView`）。映射表、行过滤与重标系数唯一来源均为 `data/security_map.py`。
 
 ## 版本变更
 

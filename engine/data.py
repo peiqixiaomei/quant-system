@@ -15,7 +15,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from data.security_map import canonical_symbol, is_valid_row
+from data.security_map import PRICE_FIELDS, canonical_symbol, is_valid_row, rescale_factor
 
 
 class FutureDataError(RuntimeError):
@@ -87,6 +87,14 @@ class DataStore:
             # 使 302132.SZ 在内存里是一条连续序列（历史来自 300114.SZ）。
             if not is_valid_row(code, trade_date):
                 continue
+            # 拼接复权对齐：旧段价格与 adj_factor 同乘 k，否则切换日凭空跳空。
+            scale = rescale_factor(code, trade_date)
+            if scale != 1.0:
+                for col in PRICE_FIELDS:
+                    if d.get(col) is not None:
+                        d[col] = float(d[col]) * scale
+                if d.get("adj_factor") is not None:
+                    d["adj_factor"] = float(d["adj_factor"]) * scale
             code = canonical_symbol(code)
             as_of = str(d["as_of"])
             if as_of[:10] > trade_date:

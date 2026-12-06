@@ -11,13 +11,25 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
+from data.security_map import (
+    alias_codes,
+    canonical_symbol,
+    rescale_factor,
+    valid_row_sql,
+)
 from signals.auxdata import Aux, load_aux
 from signals.base import Bar, DataUnavailable, LimitUpRow, guard_as_of
 
 # 只读连接不建表、不写库；URI mode=ro 防止误写。
 _READ_ONLY_URI = "file:{path}?mode=ro"
+
+_BAR_COLS = (
+    "code, trade_date, open, high, low, close, pre_close, volume, "
+    "pct_chg, turnover, is_limit_up, is_limit_down"
+)
 
 
 def connect_ro(db_path: str | Path) -> sqlite3.Connection:
@@ -86,39 +98,71 @@ class MarketView:
         ).fetchone() is not None
 
     # ------------------------------------------------------------ 日线
+    def _mapped(self, r: sqlite3.Row) -> Bar:
+        """换代码映射 + 拼接复权对齐；行过滤已在 SQL 侧用同一份映射表完成。
+
+        旧段（``300114.SZ`` 切换日前）价格乘 ``k`` 重标到新代码的复权基准，
+        否则拼接点会出现 ``close_new/close_old-1`` 的虚假跳空。
+        """
+        bar = self._bar(r)
+        code = canonical_symbol(r["code"])
+        k = rescale_factor(r["code"], r["trade_date"])
+        if k == 1.0:
+            return replace(bar, code=code)
+
+        def _scaled(value: float | None) -> float | None:
+            return value if value is None else value * k
+
+        return replace(
+            bar,
+            code=code,
+            open=_scaled(bar.open),
+            high=_scaled(bar.high),
+            low=_scaled(bar.low),
+            close=_scaled(bar.close),
+            pre_close=_scaled(bar.pre_close),
+        )
+
     def bars(self, code: str, end: str | None = None, limit: int | None = None) -> list[Bar]:
-        """某股截至 end（默认 as_of）的日线，升序。"""
+        """某股截至 end（默认 as_of）的日线，升序。
+
+        ``302132.SZ`` 是换代码后的连续序列：切换日前取 ``300114.SZ`` 的行；
+        ``300114.SZ`` 不再作为独立代码出现。
+        """
         end = end or self.as_of
         if end > self.as_of:
             raise ValueError(f"end={end} 越过 as_of={self.as_of}")
+        clause, cparams = valid_row_sql()
+        aliases = alias_codes(code)
         sql = (
-            "SELECT code, trade_date, open, high, low, close, pre_close, volume, "
-            "pct_chg, turnover, is_limit_up, is_limit_down "
-            "FROM stock_daily WHERE code=? AND trade_date<=? "
-            "ORDER BY trade_date DESC"
+            f"SELECT {_BAR_COLS} FROM stock_daily "
+            f"WHERE code IN ({', '.join('?' for _ in aliases)}) "
+            f"AND trade_date<=? AND {clause} ORDER BY trade_date DESC"
         )
-        params: list = [code, end]
+        args: list = [*aliases, end, *cparams]
         if limit is not None:
             sql += " LIMIT ?"
-            params.append(limit)
-        rows = [self._bar(r) for r in self.conn.execute(sql, params)]
+            args.append(limit)
+        rows = [self._mapped(r) for r in self.conn.execute(sql, args)]
         rows.reverse()
         guard_as_of(rows, self.as_of, f"bars({code})")
         return rows
 
     def bars_window(self, start: str, end: str) -> dict[str, list[Bar]]:
-        """区间内全部个股日线，按 code 分组（升序）。"""
+        """区间内全部个股日线，按映射后的 code 分组（升序）。"""
         if end > self.as_of:
             raise ValueError(f"end={end} 越过 as_of={self.as_of}")
+        clause, cparams = valid_row_sql()
         out: dict[str, list[Bar]] = {}
         for r in self.conn.execute(
-            "SELECT code, trade_date, open, high, low, close, pre_close, volume, "
-            "pct_chg, turnover, is_limit_up, is_limit_down "
-            "FROM stock_daily WHERE trade_date BETWEEN ? AND ? "
-            "ORDER BY code, trade_date",
-            (start, end),
+            f"SELECT {_BAR_COLS} FROM stock_daily "
+            f"WHERE trade_date BETWEEN ? AND ? AND {clause} "
+            "ORDER BY trade_date, code",
+            (start, end, *cparams),
         ):
-            out.setdefault(r["code"], []).append(self._bar(r))
+            bar = self._mapped(r)
+            # 换代码两段（切换日前/后）合并到同一个 key，不能后覆盖前。
+            out.setdefault(bar.code, []).append(bar)
         for code in out:
             guard_as_of(out[code], self.as_of, f"bars_window({code})")
         return out
@@ -126,40 +170,49 @@ class MarketView:
     def bars_on(self, date: str) -> list[Bar]:
         if date > self.as_of:
             raise ValueError(f"date={date} 越过 as_of={self.as_of}")
+        clause, cparams = valid_row_sql()
         rows = [
-            self._bar(r)
+            self._mapped(r)
             for r in self.conn.execute(
-                "SELECT code, trade_date, open, high, low, close, pre_close, volume, "
-                "pct_chg, turnover, is_limit_up, is_limit_down "
-                "FROM stock_daily WHERE trade_date=? ORDER BY code",
-                (date,),
+                f"SELECT {_BAR_COLS} FROM stock_daily "
+                f"WHERE trade_date=? AND {clause} ORDER BY code",
+                (date, *cparams),
             )
         ]
         guard_as_of(rows, self.as_of, f"bars_on({date})")
         return rows
 
     def bar_counts(self, end: str | None = None) -> dict[str, int]:
-        """全市场截至 end 的日线根数（一次查询，上市天数代理判据）。"""
+        """全市场截至 end 的日线根数（上市天数代理判据）。
+
+        换代码的两段计数并入同一新代码，切换日前的镜像行不计。
+        """
         end = end or self.as_of
         if end > self.as_of:
             raise ValueError(f"end={end} 越过 as_of={self.as_of}")
-        return {
-            r[0]: int(r[1])
-            for r in self.conn.execute(
-                "SELECT code, COUNT(*) FROM stock_daily WHERE trade_date<=? "
-                "GROUP BY code",
-                (end,),
-            )
-        }
+        clause, cparams = valid_row_sql()
+        out: dict[str, int] = {}
+        for code, n in self.conn.execute(
+            f"SELECT code, COUNT(*) FROM stock_daily "
+            f"WHERE trade_date<=? AND {clause} GROUP BY code",
+            (end, *cparams),
+        ):
+            key = canonical_symbol(code)
+            out[key] = out.get(key, 0) + int(n)
+        return out
 
     def bar_count(self, code: str, end: str | None = None) -> int:
         """该股截至 end 的日线根数（上市天数代理判据）。"""
         end = end or self.as_of
         if end > self.as_of:
             raise ValueError(f"end={end} 越过 as_of={self.as_of}")
+        clause, cparams = valid_row_sql()
+        aliases = alias_codes(code)
         row = self.conn.execute(
-            "SELECT COUNT(*) FROM stock_daily WHERE code=? AND trade_date<=?",
-            (code, end),
+            f"SELECT COUNT(*) FROM stock_daily "
+            f"WHERE code IN ({', '.join('?' for _ in aliases)}) "
+            f"AND trade_date<=? AND {clause}",
+            (*aliases, end, *cparams),
         ).fetchone()
         return int(row[0])
 
