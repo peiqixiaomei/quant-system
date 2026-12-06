@@ -55,8 +55,6 @@ ignore = ["E501"]
 # 清理后应逐条删除（见 docs/coverage-baseline.md「ruff 存量」）。
 "data/canonical/verify.py" = ["E402"]
 "data/ingest/sources.py" = ["E741"]
-"engine/report.py" = ["E731"]
-"engine/runner.py" = ["E731"]
 
 [tool.coverage.run]
 source = ["data", "signals", "engine", "backend", "alerts"]

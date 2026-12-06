@@ -133,9 +133,8 @@ def _run_one(
     end=END,
 ) -> dict:
     t1 = time.time()
-    src_factory = lambda _p, sid=signal_id, pr=params: SignalBacktestSource(
-        sid, store, pool, pr, cache=cache, aux=aux
-    )
+    def src_factory(_p, sid=signal_id, pr=params):
+        return SignalBacktestSource(sid, store, pool, pr, cache=cache, aux=aux)
     wf = run_walkforward_cohorts(
         store,
         calendar,
@@ -343,9 +342,8 @@ def _evidence_one(
     报告里的「同区间」也会是假话。
     """
     wf_cfg = WalkForwardConfig(train=250, test=60, step=60)
-    src_factory = lambda _p, sid=signal_id, pr=params: SignalBacktestSource(
-        sid, store, pool, pr, cache=cache, aux=aux
-    )
+    def src_factory(_p, sid=signal_id, pr=params):
+        return SignalBacktestSource(sid, store, pool, pr, cache=cache, aux=aux)
     wf = run_walkforward_cohorts(
         store,
         calendar,

@@ -95,10 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.walkforward:
         if args.signal_file:
             source = build_source(args)
-            make_source = lambda _params: source
+            def make_source(_params):
+                return source
             grid = [{}]
         else:
-            make_source = lambda params: BUILTIN_SIGNALS[args.signal](params)
+            def make_source(params):
+                return BUILTIN_SIGNALS[args.signal](params)
             grid = [{"lookback": int(x)} for x in args.lookbacks.split(",") if x.strip()]
         wf = run_walkforward(
             store, calendar, make_source, grid,
