@@ -248,7 +248,12 @@ def run_suite(db: str, start: str = START, end: str = END, aux_db: str | None = 
             "aux_db": aux_db,
             "degraded": not (aux.has_st and aux.has_industry),
         },
-        "data_version": store.version(),
+        "data_version": {
+            **store.version(),
+            # 库内股票池大小（stock_meta 行数），全量判据的分母；为 None 时报告回退
+            # 到 FULL_MARKET_CODES 并注明回退原因。
+            "pool_codes": market_pool_codes(db),
+        },
         "load_seconds": load_seconds,
         "total_seconds": round(time.time() - t0, 1),
         "results": results,
@@ -594,6 +599,54 @@ def _content_hash(results: list[dict]) -> str:
 
 def _pct(x: float | None) -> str:
     return "—" if x is None else f"{x * 100:.2f}%"
+
+
+# 全市场股票数的**回退常量**：T7 旧库 stock_meta 实测 5327 只（sh/sz，不含北交所）。
+# 报告优先用 payload 里实测的库内股票池大小（``data_version["pool_codes"]``，由
+# run_suite 只读查询 canonical 库的 ``stock_meta`` 行数）；只有 stock_meta 表不存在
+# 或计数为 0 时才回退到本常量，并在正文注明这是回退值。本常量只是历史快照，
+# 新股上市/退市会让它漂移，不能当作当前事实。
+FULL_MARKET_CODES = 5327
+FULL_COVERAGE_THRESHOLD = 0.99
+
+
+def market_pool_codes(db_path: str | Path) -> int | None:
+    """库内股票池大小：``stock_meta`` 行数（只读）。
+
+    全量判据的分母。``stock_meta`` 缺失或为空时返回 None，调用方回退到
+    ``FULL_MARKET_CODES`` 并在报告中说明回退原因。alerts 侧复用本函数，
+    保证两处口径一致。
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return None
+    conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    try:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_meta'"
+        ).fetchone() is None:
+            return None
+        row = conn.execute("SELECT COUNT(*) FROM stock_meta").fetchone()
+        count = int(row[0]) if row else 0
+        return count or None
+    finally:
+        conn.close()
+
+
+def coverage_ratio(covered: int | None, pool_size: int | None) -> float:
+    """覆盖率 = 已覆盖代码数 / 股票池大小；池大小未知或为 0 时返回 0。"""
+    if not pool_size or pool_size <= 0:
+        return 0.0
+    return min(1.0, max(0, covered or 0) / pool_size)
+
+
+def is_full_coverage(
+    covered: int | None,
+    pool_size: int | None,
+    threshold: float = FULL_COVERAGE_THRESHOLD,
+) -> bool:
+    """统一的回填完成判据：覆盖率 >= threshold 视为全量，否则仍按「回填中」警示。"""
+    return coverage_ratio(covered, pool_size) >= threshold
 
 
 def _in_range_universe_size(payload: dict) -> int | None:
@@ -1183,7 +1236,17 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
             "两版并列，用于量化 ST 剔除到底影响多少。"
         )
     a("")
-    a("## ⚠️ 样本说明：股票池仍在回填")
+    # 分母优先用 run_suite 从 canonical 库实测的 stock_meta 行数；只有该表缺失或为
+    # 空（pool_codes 为 None）时才回退到历史常量，并在正文注明回退原因。
+    pool_codes = dv.get("pool_codes")
+    fallback = not pool_codes
+    pool_size = FULL_MARKET_CODES if fallback else pool_codes
+    ratio = coverage_ratio(dv["codes"], pool_size)
+    full = is_full_coverage(dv["codes"], pool_size)
+    if full:
+        a("## 样本说明：全量数据")
+    else:
+        a("## ⚠️ 样本说明：股票池仍在回填")
     a("")
     in_range = _in_range_universe_size(payload)
     a(
@@ -1192,21 +1255,42 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
         + (f"，**区间内可用 {in_range} 只**（见第 7、8 节）" if in_range else "")
         + "。"
     )
-    a(
-        "- **canonical 库的 `stock_daily` 仍在后台回填**：当前样本只覆盖 "
-        f"{dv['codes']} 只股票（T7 旧库为 5327 只），远小于全市场。"
-        "因此本报告的命中数、批次、基准都建立在残缺股票池上。"
-    )
+    if fallback:
+        a(
+            "- **全市场分母为回退值**：库内 `stock_meta` 缺失或为空，"
+            f"分母回退为历史常量 {FULL_MARKET_CODES} 只（T7 旧库实测值），"
+            "覆盖率判断可能失真，需以库内主数据为准复核。"
+        )
+    if full:
+        a(
+            "- **canonical 库的 `stock_daily` 已全量回填**：本次回测覆盖 "
+            f"{dv['codes']} 只股票（全市场 {pool_size} 只，覆盖 "
+            f"{ratio * 100:.1f}%），日期范围 `{dv['first_date']} ~ {dv['last_date']}`。"
+            "命中数、批次与基准都建立在全市场股票池上。"
+        )
+    else:
+        a(
+            "- **canonical 库的 `stock_daily` 仍在后台回填**：当前样本只覆盖 "
+            f"{dv['codes']} 只股票（全市场 {pool_size} 只，覆盖 "
+            f"{ratio * 100:.1f}%），远小于全市场。"
+            "因此本报告的命中数、批次、基准都建立在残缺股票池上。"
+        )
     windows = payload["results"][0]["windows"] if payload["results"] else []
     if windows:
         a(
             f"- 本报告的样本外区间为 **{windows[0]['test'][0]} ~ "
             f"{windows[-1]['test'][1]} 的 {len(windows)} 段 × 60 个交易日**。"
         )
-    a(
-        "- **结论：股票池仍在回填，绝对收益与基准都会随股票池变化；本报告的显著性、"
-        "多重检验与稳健性结论只对当前数据快照成立。数据补齐后必须按同一口径重跑。**"
-    )
+    if full:
+        a(
+            "- **结论：股票池已全量回填，绝对收益与基准建立在全市场股票池上；"
+            "本报告的显著性、多重检验与稳健性结论对当前数据快照成立。**"
+        )
+    else:
+        a(
+            "- **结论：股票池仍在回填，绝对收益与基准都会随股票池变化；本报告的显著性、"
+            "多重检验与稳健性结论只对当前数据快照成立。数据补齐后必须按同一口径重跑。**"
+        )
     a("")
     a("### 补充数据接入状态（aux）")
     a("")
@@ -1394,7 +1478,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("| 去重 | 同票 10 个交易日内只记首次 | 每日按 score 排序取前 5（天然限制重复） |")
     a(
         f"| 样本 | 2023-10-28 ~ 2026-10-27，5,224 只，n=5,949 | "
-        f"{payload['start']} ~ {payload['end']}，{dv['codes']} 只（仍在回填） |"
+        f"{payload['start']} ~ {payload['end']}，{dv['codes']} 只"
+        f"{'（仍在回填）' if not full else ''} |"
     )
     a("| 20 日超额 | −1.19pp | 见下表 |")
     a("")
@@ -1432,13 +1517,20 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
         "3. **若符号相反，优先查三处**：(a) 组合层每日只取 score 前 5，而 score 由量比与"
         "实体强度归一化，等于在原信号上又加了一层「更猛优先」的筛选；原文档的分桶显示"
         "「量越大、实体越猛，之后反而越跑输」，两者方向相反，需要单独验证。"
-        "(b) 本报告样本期与原文档基本重合，但股票池只覆盖 600 余只（仍在回填）。"
+        "(b) 本报告样本期与原文档基本重合，但股票池与样本口径不同"
+        + ("（股票池仍在回填）" if not full else "") + "。"
         "(c) 本报告含成本、T+1 开盘成交，原文档是收盘买入无成本。"
     )
-    a(
-        "4. 无论符号如何，本报告样本外区间短、股票池不完整（见开头样本说明），"
-        "**不能作为推翻或确认原结论的证据**；数据补齐后必须按同一口径重跑。"
-    )
+    if full:
+        a(
+            "4. 无论符号如何，本报告样本外区间短，"
+            "**不能作为推翻或确认原结论的证据**；需用更长样本外区间复核。"
+        )
+    else:
+        a(
+            "4. 无论符号如何，本报告样本外区间短、股票池不完整（见开头样本说明），"
+            "**不能作为推翻或确认原结论的证据**；数据补齐后必须按同一口径重跑。"
+        )
     a("")
 
     _render_methodology_sections(a, payload)
@@ -1447,12 +1539,19 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("")
     a("同一命令跑两次，指标逐位一致。对照 hash 如下：")
     a("")
-    a(
-        "**注**：canonical 库的 `stock_daily` 正在后台回填，同一路径两次运行的"
-        "数据版本可能已经不同（本任务观测到 584 → 607 只）。为保证「同输入两次跑」"
-        "可比，下面的 hash 是在**冻结快照**（运行前复制 canonical 库）上取得的；"
-        "对实时库重复运行得到不同 hash 属正常现象，不代表引擎不确定。"
-    )
+    if full:
+        a(
+            "**注**：canonical 库的 `stock_daily` 已全量回填，同一路径两次运行应得到"
+            "相同的数据版本；下面的 hash 是在**冻结快照**（运行前复制 canonical 库）"
+            "上取得的，保证「同输入两次跑」逐位可比。"
+        )
+    else:
+        a(
+            "**注**：canonical 库的 `stock_daily` 正在后台回填，同一路径两次运行的"
+            "数据版本可能已经不同（本任务观测到 584 → 607 只）。为保证「同输入两次跑」"
+            "可比，下面的 hash 是在**冻结快照**（运行前复制 canonical 库）上取得的；"
+            "对实时库重复运行得到不同 hash 属正常现象，不代表引擎不确定。"
+        )
     a("")
     a("| 运行 | content_hash | 耗时 |")
     a("| --- | --- | --- |")

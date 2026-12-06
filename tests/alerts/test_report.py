@@ -143,6 +143,113 @@ def test_markdown_is_deterministic_and_timestamp_free(dataset, dates):
     assert DISCLAIMER in md1
 
 
+# ---------------------------------------------------------------- 回填文案两态
+def _two_code_ds(dataset, dates):
+    def fill(b):
+        b.flat(BASE, dates, price=10.0)
+        b.bar("600001.SH", TRADE_DATE, close=11.0, pre_close=10.0)
+
+    return dataset(fill)[0]
+
+
+def test_daily_review_partial_coverage_keeps_backfill_warning(dataset, dates):
+    """部分覆盖：库内覆盖 2 只 / 全市场 5327 只，保留「仍在回填 / 需重跑」警示。"""
+    ds = _two_code_ds(dataset, dates)
+    rep = build_daily_review(
+        ds, TRADE_DATE, day_result=_day(), pool_rows=[], market_pool_size=5327
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "库内覆盖 2 只 / 全市场 5327 只" in notes
+    assert "仍在回填" in notes
+    assert "需重跑" in notes
+    assert "横截面统计基于全市场股票池" not in notes
+    md = render_markdown(rep)
+    assert "仍在回填" in md
+    assert "需重跑" in md
+
+
+def test_daily_review_full_coverage_drops_backfill_warning(dataset, dates):
+    """全量覆盖：库内覆盖 2 只 / 池 2 只，改写成库级覆盖率并保留当日 bars 信息。"""
+    ds = _two_code_ds(dataset, dates)
+    rep = build_daily_review(
+        ds, TRADE_DATE, day_result=_day(), pool_rows=[], market_pool_size=2
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "库内覆盖 2 只 / 全市场 2 只（100.0%）" in notes
+    assert "当日有行情 2 只" in notes
+    assert "长期停牌/退市" in notes
+    assert "仍在回填" not in notes
+    assert "需重跑" not in notes
+    md = render_markdown(rep)
+    assert "仍在回填" not in md
+    assert "需重跑" not in md
+
+
+def test_research_partial_coverage_keeps_backfill_warning(dataset):
+    ds, _, _ = dataset()
+    rep = build_research(
+        ds, TRADE_DATE, day_result=_day([_alert()]), market_pool_size=5327
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "库内覆盖 1 只 / 全市场 5327 只" in notes
+    assert "仍在回填" in notes
+    assert "需重跑" in notes
+
+
+def test_research_full_coverage_drops_backfill_warning(dataset):
+    ds, _, _ = dataset()
+    rep = build_research(
+        ds, TRADE_DATE, day_result=_day([_alert()]), market_pool_size=1
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "库内覆盖 1 只 / 全市场 1 只（100.0%）" in notes
+    assert "仍在回填" not in notes
+    assert "需重跑" not in notes
+
+
+def test_coverage_judge_on_real_canonical_numbers():
+    """真实数字：全量 5327/5327 判全量；回填期 1400/5327 判部分。"""
+    from engine.report import coverage_ratio, is_full_coverage
+
+    assert is_full_coverage(5327, 5327) is True
+    assert coverage_ratio(5327, 5327) == pytest.approx(1.0)
+    assert is_full_coverage(1400, 5327) is False
+    assert coverage_ratio(1400, 5327) == pytest.approx(0.2628, abs=1e-4)
+    # 单日 bars（5219）不参与判定，仅作信息展示。
+    assert is_full_coverage(5219, 5327) is False
+
+
+def test_missing_stock_meta_falls_back_to_constant(dataset):
+    """stock_meta 不可用（分母 None）时回退 5327 并注明回退原因。"""
+    ds, _, _ = dataset()
+    rep = build_daily_review(ds, TRADE_DATE, day_result=_day(), pool_rows=[])
+    notes = " ".join(rep["risk_notes"])
+    assert "全市场 5327 只" in notes
+    assert "全市场分母为回退值" in notes
+    assert "仍在回填" in notes
+
+
+def test_load_market_pool_size_reads_stock_meta(make_db, tmp_path):
+    from alerts.reports import load_market_pool_size
+
+    def fill(b):
+        b.flat(BASE, ["2025-01-06", "2025-01-07"], price=10.0)
+
+    path = make_db(fill)
+    assert load_market_pool_size(path) is None  # 无 stock_meta 表
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE stock_meta (code TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO stock_meta VALUES (?)",
+            [("600000.SH",), ("600001.SH",), ("600002.SZ",)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert load_market_pool_size(path) == 3
+
+
 # ---------------------------------------------------------------- 空数据日
 def test_empty_day_does_not_crash_and_says_no_data(dataset):
     ds, _, _ = dataset()
