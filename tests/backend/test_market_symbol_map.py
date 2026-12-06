@@ -75,6 +75,57 @@ def _run(tmp_path: Path, source: Path, code: str) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+_BLOCK_NUMPY = """
+import sys
+
+class _Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("numpy", "pandas"):
+            raise ImportError(f"blocked dependency: {name}")
+        return None
+
+sys.meta_path.insert(0, _Block())
+"""
+
+
+def _run_blocked(code: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT), str(ROOT / "backend"), env.get("PYTHONPATH", "")]
+    )
+    return subprocess.run(
+        [sys.executable, "-c", _BLOCK_NUMPY + code],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def test_security_map_imports_without_numpy():
+    """读取层底层不能依赖 numpy：backend 只装 requirements.txt 也要能 import。"""
+    out = _run_blocked(
+        "import data.security_map as sm\n"
+        "assert sm.canonical_symbol('300114.SZ') == '302132.SZ'\n"
+        "assert sm.remap_rows(['300114.SZ'], ['2025-02-14']) == (['302132.SZ'], [True])\n"
+        "assert 'numpy' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    assert out.returncode == 0, f"STDOUT:\n{out.stdout}\nSTDERR:\n{out.stderr}"
+
+
+def test_backend_db_imports_without_numpy():
+    """部署级回归：按 backend/requirements.txt 起服务不能因 numpy 缺失而 ImportError。"""
+    out = _run_blocked(
+        "import backend.app.db as db\n"
+        "assert 'numpy' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    assert out.returncode == 0, f"STDOUT:\n{out.stdout}\nSTDERR:\n{out.stderr}"
+
+
 def test_daily_page_maps_code_and_filters_mirror(tmp_path):
     source = tmp_path / "src.db"
     _make_source(source)

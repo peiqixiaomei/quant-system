@@ -165,7 +165,9 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
   `pool_report`）、`backend/app/db.py`（`daily_page` / `latest_closes` /
   `pct_chg_values`，即 `/market/daily`、`/market/breadth` 与持仓估值）、
   `signals/auxdata.py`（历史 ST 按 canonical 裸码入库）。映射表、行过滤与重标
-  系数唯一来源均为 `data/security_map.py`。
+  系数唯一来源均为 `data/security_map.py`。该模块**不依赖 numpy/pandas**
+  （向量化函数返回纯 Python list），`backend/app/db.py` 直接 import 它，故后端
+  按 `backend/requirements.txt` 部署即可，无需额外装 numpy。
 
 ## 版本变更
 

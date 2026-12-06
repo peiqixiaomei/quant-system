@@ -234,10 +234,10 @@ def _coerce_frame(frame: pd.DataFrame) -> pd.DataFrame:
     raw_dates = out["trade_date"].tolist()
     codes, keep = remap_rows(raw_codes, raw_dates)
     out["code"] = codes
-    out = out.loc[keep]
+    out = out.loc[pd.Series(keep, index=out.index)]
     # 拼接必须复权对齐：旧段价格与 adj_factor 同乘 k，否则切换日凭空跳空。
-    scale = rescale_factors(raw_codes, raw_dates)[keep]
-    if (scale != 1.0).any():
+    scale = [k for k, ok in zip(rescale_factors(raw_codes, raw_dates), keep) if ok]
+    if any(k != 1.0 for k in scale):
         for col in (*PRICE_FIELDS, "adj_factor"):
             if col in out.columns:
                 out[col] = pd.to_numeric(out[col], errors="coerce") * scale
