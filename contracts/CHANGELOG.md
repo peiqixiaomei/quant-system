@@ -60,9 +60,11 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
   300114.adj_factor`），属**独立的重复数据缺陷，不计入 G14 口径**，文档中仅作例外标注。
 - **补记（2026-12-06，item 74 方案③）**：302132.SZ / 300114.SZ 是同一证券的换代码
   （切换日 `2025-02-17`，映射方向 `300114.SZ → 302132.SZ`）。处置方式 = **下游按
-  symbol 映射去重**：映射表与行过滤集中在 `data/security_map.py`，在
-  `research/data.py`、`engine/data.py`、`alerts/context.py` 三处构造股票池时接入，
-  映射后 302132 为一条连续序列。**不改库、不删行、不改 `adj_factor`**；
+  symbol 映射去重**：映射表、行过滤与拼接重标系数集中在 `data/security_map.py`，
+  在 `research/data.py`、`engine/data.py`、`alerts/context.py`、`signals/view.py`
+  四处构造股票池/横截面时接入（后者是 `open_view` 的唯一实现，覆盖每日信号、
+  后端信号 API 与预警报告信号统计），映射后 302132 为一条连续序列。
+  **不改库、不删行、不改 `adj_factor`**；
   `adj_missing` 保持 1,124（其中 1,046 行是换代码继承的真实未复权数据，不是缺失）。
   **不升版本号，`openapi.yaml` 0.9.0 不变**；`db-schema.sql` 无改动。
 - 证据同步为实测：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`；
