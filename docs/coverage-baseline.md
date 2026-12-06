@@ -171,12 +171,41 @@ python -m pytest tests --cov --cov-report=term-missing
 
 > 边界说明：`data/backfill/backfill.py` 恰为 50%，不计入本表。
 
-## 5. ruff 存量问题（已清零，PR #41，2026-12-06）
+## 5. ruff 存量问题（2026-12-06 已清零）
 
-第一版 CI 只启用 `E, F, W` 且 `ignore = ["E501"]`，并用
-`[tool.ruff.lint.per-file-ignores]` 精确豁免 11 个存量文件、共 7 类规则；
-PR #41 已一次清零：`per-file-ignores` 整节与 `ignore = ["E501"]` 均已删除，
-E501 已启用，`ruff check .` **全绿**。
+**现状：无任何豁免。** `[tool.ruff.lint] ignore = ["E501"]` 与整个
+`[tool.ruff.lint.per-file-ignores]` 节均已删除。`[tool.ruff]` 只剩 `line-length`、
+`target-version`、`extend-exclude`，`[tool.ruff.lint]` 只剩 `select = ["E","F","W"]`，
+无任何 ignore。`ruff check .` **全绿**，CI 双绿。
+
+清零由 PR #41 完成（master `7fd0283c`，2026-12-06 04:04:58Z 合入，CI run 47606426571）。
+
+下表是**清理前基线（2026-12-05）**，仅作历史记录，不代表现状：
+
+| 规则 | 基线数量 | 说明 |
+| --- | ---: | --- |
+| E501 line-too-long | 60 | 行宽 > 100，建议统一 `ruff format` 后清理 |
+| F401 unused-import | 6 | 集中在 backend/app/main.py、signals/*、engine/signal_adapter.py |
+| F541 f-string 无占位符 | 2 | data/canonical/assemble.py:327-328 |
+| E731 lambda 赋值 | 3 | engine/report.py:92、engine/runner.py:98,101 |
+| E741 变量名 `l` | 1 | data/ingest/sources.py:129 |
+| E402 import 不在文件顶部 | 1 | data/canonical/verify.py:28 |
+| F841 未使用变量 | 1 | signals/longtou_shouyin.py:86 |
+
+**实际清理量（#41 实测，与基线有出入）：**
+
+- **E501：100 处**，不是 60 处。基线是手工抽查估算，`ruff check` 全量统计才是准数
+  （含 `research/`、`deploy/`、`tests/` 等基线表未覆盖的目录）。
+- **F401：7 处**，比基线多 1 处 —— `tests/engine/test_signal_adapter.py:12` 也在豁免表里，
+  基线表的「6」漏算了这一处测试文件。
+- **E731：4 处**，`engine/report.py` 是两处（:136、:346），不是基线写的 :92 一处。
+- F541 / E741 / E402 / F841 数量与基线一致（2 / 1 / 1 / 1）；其中 E741 实测在
+  `data/ingest/sources.py:130`（基线表写的是 :129，行号有 1 行偏差）。
+
+合计 **116 处**，分布在 **51** 个文件（alerts 6、backend 3、data 18、deploy 1、engine 5、
+research 4、signals 3、tests 11；含基线表未列的 `tests/`、`research/`、`deploy/` 目录）。
+口径：`git show 7fd0283^` 的工作树，`ruff check --select E501,F401,F541,E731,E741,E402,F841`
+并清空 `lint.ignore` / `lint.per-file-ignores`，保留仓库的 `extend-exclude`。
 
 ## 6. CI 与真实数据库依赖
 
