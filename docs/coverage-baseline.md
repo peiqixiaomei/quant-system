@@ -171,25 +171,12 @@ python -m pytest tests --cov --cov-report=term-missing
 
 > 边界说明：`data/backfill/backfill.py` 恰为 50%，不计入本表。
 
-## 5. ruff 存量问题（未在本期修复）
-
-> 测量时点：2026-12-06（item 73 正在并行清理，本节数字为清理前基线）
+## 5. ruff 存量问题（已清零，PR #41，2026-12-06）
 
 第一版 CI 只启用 `E, F, W` 且 `ignore = ["E501"]`，并用
-`[tool.ruff.lint.per-file-ignores]` 精确豁免 11 个存量文件（见 `pyproject.toml`）。
-当前 `ruff check .` **全绿**。待清理项：
-
-| 规则 | 数量 | 说明 |
-| --- | ---: | --- |
-| E501 line-too-long | 60 | 行宽 > 100，建议统一 `ruff format` 后清理 |
-| F401 unused-import | 6 | 集中在 backend/app/main.py、signals/*、engine/signal_adapter.py |
-| F541 f-string 无占位符 | 2 | data/canonical/assemble.py:327-328 |
-| E731 lambda 赋值 | 3 | engine/report.py:92、engine/runner.py:98,101 |
-| E741 变量名 `l` | 1 | data/ingest/sources.py:129 |
-| E402 import 不在文件顶部 | 1 | data/canonical/verify.py:28 |
-| F841 未使用变量 | 1 | signals/longtou_shouyin.py:86 |
-
-清理原则：一次一类规则，先删 `per-file-ignores` 对应行，再修代码，CI 保持绿。
+`[tool.ruff.lint.per-file-ignores]` 精确豁免 11 个存量文件、共 7 类规则；
+PR #41 已一次清零：`per-file-ignores` 整节与 `ignore = ["E501"]` 均已删除，
+E501 已启用，`ruff check .` **全绿**。
 
 ## 6. CI 与真实数据库依赖
 
