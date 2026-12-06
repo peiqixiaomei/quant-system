@@ -19,6 +19,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from data.security_map import canonical_symbol
+
 ST_SOURCE_HISTORY = "stock_daily.is_st"
 
 
@@ -105,7 +107,7 @@ def _probe_history(conn: sqlite3.Connection, aux: Aux) -> None:
     for d, code in conn.execute("SELECT trade_date, code FROM stock_daily WHERE is_st = 1"):
         d = str(d)[:10]
         if d in covered:
-            aux.st_by_date.setdefault(d, set()).add(_bare(code))
+            aux.st_by_date.setdefault(d, set()).add(_bare(canonical_symbol(code)))
     aux.st_source = ST_SOURCE_HISTORY
 
 

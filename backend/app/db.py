@@ -10,10 +10,21 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import sys
 import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:  # backend 不是包，data 在仓库根
+    sys.path.insert(0, str(ROOT))
+
+from data.security_map import (  # noqa: E402
+    PRICE_FIELDS,
+    alias_codes,
+    canonical_symbol,
+    rescale_factor,
+    valid_row_sql,
+)
 SCHEMA = ROOT / "contracts" / "db-schema.sql"
 
 _QDB = os.environ.get("QUANT_DB", "")
@@ -464,18 +475,42 @@ def daily(code: str, start: str | None, end: str | None) -> list[dict]:
 
 
 def _where_daily(code: str, start: str | None, end: str | None) -> tuple[str, list]:
-    where = ""
+    """查询条件；换代码按 ``alias_codes`` 取并集，并过滤镜像行。
+
+    item 74 方案③：``302132.SZ`` 查切换日前的历史要带上 ``300114.SZ``，
+    ``300114.SZ`` 查到的行统一按新代码返回。只在查询侧过滤，不改同步逻辑。
+    """
+    clauses: list[str] = []
     args: list = []
     if code:
-        where = " WHERE code=?"
-        args.append(code)
+        aliases = alias_codes(code)
+        clauses.append(f"code IN ({', '.join('?' for _ in aliases)})")
+        args.extend(aliases)
     if start:
-        where += (" WHERE" if not where else " AND") + " trade_date>=?"
+        clauses.append("trade_date>=?")
         args.append(start)
     if end:
-        where += (" WHERE" if not where else " AND") + " trade_date<=?"
+        clauses.append("trade_date<=?")
         args.append(end)
-    return where, args
+    clause, cparams = valid_row_sql()
+    clauses.append(clause)
+    args.extend(cparams)
+    return " WHERE " + " AND ".join(clauses), args
+
+
+def _apply_security_map(rows: list[dict]) -> list[dict]:
+    """换代码映射 + 拼接复权对齐（与其它下游同一份口径）。"""
+    for r in rows:
+        code = r.get("code")
+        if code is None:
+            continue
+        k = rescale_factor(code, r.get("trade_date"))
+        if k != 1.0:
+            for col in PRICE_FIELDS:
+                if r.get(col) is not None:
+                    r[col] = float(r[col]) * k
+        r["code"] = canonical_symbol(code)
+    return rows
 
 
 def _iso_rows(out: list[dict]) -> list[dict]:
@@ -500,7 +535,7 @@ def daily_page(code: str, start: str | None, end: str | None,
     elif offset:
         sql += " LIMIT -1 OFFSET ?"
         args = [*args, int(offset)]
-    return _iso_rows(_rows(sql, tuple(args))), total
+    return _iso_rows(_apply_security_map(_rows(sql, tuple(args)))), total
 
 
 def latest_trade_date() -> dict:
@@ -523,27 +558,40 @@ def latest_trade_date() -> dict:
 
 
 def latest_closes(codes: list[str], date: str) -> dict[str, float]:
-    """每只 code 取不晚于 date 的最近收盘价（前复权），缺行情不补。"""
+    """每只 code 取不晚于 date 的最近收盘价（前复权），缺行情不补。
+
+    换代码按 ``alias_codes`` 取并集：``302132.SZ`` 切换日前的收盘价来自
+    ``300114.SZ``，并按 ``k`` 重标到新代码的复权基准。
+    """
     out: dict[str, float] = {}
     col = "CAST(close AS DOUBLE)" if BACKEND == "duckdb" else "close"
+    clause, cparams = valid_row_sql()
     for code in codes:
+        aliases = alias_codes(code)
         row = _rows(
-            f"SELECT {col} AS close FROM stock_daily"
-            " WHERE code=? AND trade_date<=? AND close IS NOT NULL"
+            f"SELECT code, trade_date, {col} AS close FROM stock_daily"
+            f" WHERE code IN ({', '.join('?' for _ in aliases)})"
+            f" AND trade_date<=? AND close IS NOT NULL AND {clause}"
             " ORDER BY trade_date DESC LIMIT 1",
-            (code, date),
+            (*aliases, date, *cparams),
         )
         if row and row[0]["close"] is not None:
-            out[code] = float(row[0]["close"])
+            k = rescale_factor(row[0]["code"], row[0]["trade_date"])
+            out[code] = float(row[0]["close"]) * k
     return out
 
 
 def pct_chg_values(date: str) -> list[float | None]:
-    """当日全部 pct_chg（含 NULL），NULL 保留为 None，用于自洽计数。"""
+    """当日全部有效 pct_chg（含 NULL），NULL 保留为 None，用于自洽计数。
+
+    换代码的镜像行被过滤，所以 ``up+down+flat+null == 当日有效行数`` 自洽；
+    ``pct_chg`` 是原始价涨跌幅，与复权基准无关，不重标。
+    """
     col = "CAST(pct_chg AS DOUBLE)" if BACKEND == "duckdb" else "pct_chg"
+    clause, cparams = valid_row_sql()
     out = _rows(
-        f"SELECT {col} AS pct_chg FROM stock_daily WHERE trade_date=?",
-        (date,),
+        f"SELECT {col} AS pct_chg FROM stock_daily WHERE trade_date=? AND {clause}",
+        (date, *cparams),
     )
     return [None if r["pct_chg"] is None else float(r["pct_chg"]) for r in out]
 

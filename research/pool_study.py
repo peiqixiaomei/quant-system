@@ -30,6 +30,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
+from data.security_map import PRICE_FIELDS, remap_rows, rescale_factors
 from engine.limits import limit_band_pct
 from engine.stats import mean_significance
 
@@ -352,16 +353,35 @@ def _limit_up_price(
 
 
 def load_returns(path: str | Path) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Open-price wide panel and the ST/limit-up inputs for entry screening."""
+    """Open-price wide panel and the ST/limit-up inputs for entry screening.
+
+    item 74 方案③：换代码的下游映射去重 + 拼接复权对齐。``300114.SZ`` 切换日
+    之前的行改记为 ``302132.SZ`` 并按 ``k`` 重标 ``open/pre_close``（库里有
+    ``close`` 时一并取出并对账），切换日之前 302132 的镜像行丢弃；否则同一只票
+    既双计、又在拼接日造出虚假跳空。
+    """
     con = connect_readonly(path)
     try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(stock_daily)")}
+        select = "code, trade_date, open, pre_close, is_st"
+        if "close" in cols:
+            select = "code, trade_date, open, pre_close, close, is_st"
         frame = pd.read_sql_query(
-            "SELECT code, trade_date, open, pre_close, is_st FROM stock_daily "
-            "WHERE open > 0",
+            f"SELECT {select} FROM stock_daily WHERE open > 0",
             con,
         )
     finally:
         con.close()
+    raw_codes = frame["code"].tolist()
+    raw_dates = frame["trade_date"].tolist()
+    codes, keep = remap_rows(raw_codes, raw_dates)
+    frame["code"] = codes
+    frame = frame.loc[keep].copy()
+    scale = rescale_factors(raw_codes, raw_dates)[keep]
+    if (scale != 1.0).any():
+        for col in PRICE_FIELDS:
+            if col in frame.columns:
+                frame[col] = frame[col] * scale
     frame["trade_date"] = pd.to_datetime(frame["trade_date"])
     wide = frame.pivot(index="trade_date", columns="code", values="open").sort_index()
     frame = frame.set_index(["code", "trade_date"]).sort_index()

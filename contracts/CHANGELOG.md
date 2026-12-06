@@ -67,6 +67,11 @@ signal-spec.md）的版本变更汇总。逐版明细另见 data-dictionary.md�
   **不改库、不删行、不改 `adj_factor`**；
   `adj_missing` 保持 1,124（其中 1,046 行是换代码继承的真实未复权数据，不是缺失）。
   **不升版本号，`openapi.yaml` 0.9.0 不变**；`db-schema.sql` 无改动。
+- **补记（2026-12-06，item 74 第三轮）**：另三处直读 `stock_daily` 的下游接入同一份
+  映射与重标——`research/pool_study.py`（`load_returns`，供 `pool_h1`/`pool_report`）、
+  `backend/app/db.py`（`daily_page` / `latest_closes` / `pct_chg_values`，即
+  `/market/daily`、`/market/breadth` 与持仓估值）、`signals/auxdata.py`（历史 ST 归一
+  为 canonical 裸码）。仍不改库、不删行、不改 `adj_factor`，不升版本，0.9.0 不变。
 - 证据同步为实测：`pre_close_chain.broken_rows=0`、`adj_switch_unclear_rows=0`；
   1,124 行 `adj_factor IS NULL` 的 pct_chg 与 close/pre_close 复算差全部 ≤0.01pp。
 - **口径与结论一字未改**（接受为已知残差、派生侧不兜底、巡检 `adj_missing` 保持
