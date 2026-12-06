@@ -49,7 +49,10 @@ def run(con, ctx: Context) -> CheckResult:
             entity="stock_daily",
             message=f"{len(rows)} 行 pct_chg 与 close/pre_close 偏差超过 {TOLERANCE_PCT} 个百分点",
             impact={"rows": len(rows), "codes": len(codes), "days": len(dates)},
-            samples=[{**dict(r), "deviation": round(r["deviation"], 6)} for r in rows[: ctx.samples]],
+            samples=[
+                {**dict(r), "deviation": round(r["deviation"], 6)}
+                for r in rows[: ctx.samples]
+            ],
         ))
     if missing:
         res.notes.append(f"{missing} 行 pct_chg 缺失（空串/NULL），按缺失处理，未计为不一致")

@@ -2,12 +2,20 @@
 
 为什么需要它：两个包的公共接口不同，但语义可以一一对齐。
 
-| signals 侧 | engine 侧 | 适配方式 |
-| --- | --- | --- |
-| `Signal.run(view, date, params) -> RunResult` | `SignalSource.generate(access, date) -> list[SignalRow]` | `SignalBacktestSource` 包一层 |
-| `MarketView`（自带 SQLite 连接，`as_of` 硬约束） | `DataAccess`（内存 `DataStore`，`as_of` 硬约束） | `StoreView` 用 `DataStore` 实现 `MarketView` 的**鸭子类型**子集 |
-| `SignalResult(code, trade_date, direction, score, reason)` | `SignalRow(code, trade_date, direction, score)` | 字段直接对应，`trade_date` 取**决策日**（信号在 T 日收盘后生成） |
-| `signals.base.Bar` | `engine.data.Bar` | 直接复用 engine 的 `Bar`：signals 只按属性读取（open/close/high/low/volume/turnover/pct_chg/is_limit_down），字段齐全 |
+对应关系（signals 侧 -> engine 侧）：
+
+- `Signal.run(view, date, params) -> RunResult`
+  -> `SignalSource.generate(access, date) -> list[SignalRow]`，
+  由 `SignalBacktestSource` 包一层。
+- `MarketView`（自带 SQLite 连接，`as_of` 硬约束）
+  -> `DataAccess`（内存 `DataStore`，`as_of` 硬约束），
+  `StoreView` 用 `DataStore` 实现 `MarketView` 的**鸭子类型**子集。
+- `SignalResult(code, trade_date, direction, score, reason)`
+  -> `SignalRow(code, trade_date, direction, score)`，字段直接对应，
+  `trade_date` 取**决策日**（信号在 T 日收盘后生成）。
+- `signals.base.Bar` -> `engine.data.Bar`，直接复用 engine 的 `Bar`：
+  signals 只按属性读取（open/close/high/low/volume/turnover/pct_chg/is_limit_down），
+  字段齐全。
 
 `signals/**` 一行未改。`StoreView` 只是把 `MarketView` 的方法用内存数据重写，
 并保留同样的 `as_of` 闸门（越过即抛 `FutureDataError`）和 `guard_as_of` 逐行校验，
@@ -25,7 +33,7 @@ from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from engine.data import Bar, DataAccess, DataStore, FutureDataError
-from engine.signals import SignalRow, SignalSource, validate_signal_rows
+from engine.signals import SignalRow, validate_signal_rows
 from signals.auxdata import Aux
 from signals.base import LimitUpRow, guard_as_of
 from signals.registry import get as get_signal

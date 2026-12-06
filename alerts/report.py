@@ -135,7 +135,9 @@ def _price_limit_counts(bars: Sequence[Bar]) -> dict[str, int]:
     }
 
 
-def _limit_ladder_section(pool_rows: Sequence[dict[str, Any]], bars: Sequence[Bar]) -> dict[str, Any]:
+def _limit_ladder_section(
+    pool_rows: Sequence[dict[str, Any]], bars: Sequence[Bar]
+) -> dict[str, Any]:
     up_rows = [r for r in pool_rows if r.get("limit_type") == "up"]
     break_rows = [r for r in pool_rows if r.get("limit_type") == "break"]
     tier_counts = {name: 0 for name, _ in TIERS}
@@ -336,7 +338,9 @@ def build_daily_review(
 
 
 # ------------------------------------------------------------------ 研究报告
-def _history_for(rule_id: str, replay_table: Sequence[dict[str, Any]] | None) -> dict[str, Any] | None:
+def _history_for(
+    rule_id: str, replay_table: Sequence[dict[str, Any]] | None
+) -> dict[str, Any] | None:
     if replay_table is None:
         return None
     row = next((r for r in replay_table if r.get("rule_id") == rule_id), None)
@@ -377,7 +381,9 @@ def build_research(
     """研究报告：当日触发规则的归因 + 历史回放超额/聚类 t。"""
     ctx = MarketContext(dataset, trade_date)
     has_bars = ctx.is_trading_day(trade_date) and bool(ctx.bars(trade_date))
-    day = day_result or (run_day(dataset, trade_date) if has_bars else DayResult(trade_date=trade_date))
+    day = day_result or (
+        run_day(dataset, trade_date) if has_bars else DayResult(trade_date=trade_date)
+    )
     if not has_bars:
         content = _base(
             "research", trade_date, False,
@@ -477,15 +483,18 @@ def render_markdown(content: dict[str, Any]) -> str:
                   "| 梯队 | 家数 |", "|---|---:|"]
         lines += [f"| {t['tier']} | {t['count']} |" for t in lad["tiers"]]
         br = lad["break_rate"]
+        pc = lad["price_check"]
+        pc_rate = pc["break_rate"]
+        pc_rate_txt = "%.1f%%" % (pc_rate * 100) if pc_rate is not None else "N/A"
         lines += [
             "",
             f"涨停 {lad['up_total']} 家，炸板 {lad['break_total']} 家；"
             f"炸板率 {('%.1f%%' % (br['value'] * 100)) if br['value'] is not None else 'N/A'}"
             f"（{br['numerator']}/{br['denominator']}）。",
             f"口径：{br['spec']}",
-            f"价格复算对照：封板 {lad['price_check']['sealed_up']} / 触板 "
-            f"{lad['price_check']['touched_up']}，炸板率 "
-            f"{('%.1f%%' % (lad['price_check']['break_rate'] * 100)) if lad['price_check']['break_rate'] is not None else 'N/A'}。",
+            f"价格复算对照：封板 {pc['sealed_up']} / 触板 "
+            f"{pc['touched_up']}，炸板率 "
+            f"{pc_rate_txt}。",
             "",
         ]
         al = content["alerts"]

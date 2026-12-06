@@ -90,7 +90,10 @@ def with_retry(
             if i == attempts - 1:
                 break
             delay = base_delay * (backoff ** i)
-            log.warning("retry %s (%d/%d) in %.1fs: %s", label or fn.__name__, i + 1, attempts, delay, exc)
+            log.warning(
+                "retry %s (%d/%d) in %.1fs: %s",
+                label or fn.__name__, i + 1, attempts, delay, exc,
+            )
             time.sleep(delay)
     assert last_exc is not None
     raise last_exc

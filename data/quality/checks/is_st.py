@@ -87,7 +87,8 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="is_st_partial_coverage", severity=sev,
             entity="stock_daily",
-            message=(f"is_st 覆盖不全：{n_partial_codes} 只股票、{n_partial_dates} 个交易日存在 NULL"
+            message=(f"is_st 覆盖不全：{n_partial_codes} 只股票、"
+                     f"{n_partial_dates} 个交易日存在 NULL"
                      + ("（回填未完成，降级 INFO）" if sev == "INFO" else "")),
             impact={"codes": n_partial_codes, "days": n_partial_dates},
             samples=([{"scope": "code", **dict(r)} for r in partial_codes]

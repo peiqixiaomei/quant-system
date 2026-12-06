@@ -67,7 +67,9 @@ def run(
             try:
                 df = collector.fetch(dataset, date)
             except NotTradingDay as exc:
-                results.append({"dataset": dataset, "status": "not_trading_day", "message": str(exc)})
+                results.append(
+                    {"dataset": dataset, "status": "not_trading_day", "message": str(exc)}
+                )
                 log.warning("%s: %s", dataset, exc)
                 continue
             except DatasetUnsupported as exc:
@@ -81,7 +83,9 @@ def run(
             try:
                 written = lander.write(df, dataset)
             except ContractTableMissing as exc:
-                results.append({"dataset": dataset, "status": "contract_missing", "message": str(exc)})
+                results.append(
+                    {"dataset": dataset, "status": "contract_missing", "message": str(exc)}
+                )
                 log.error("%s: %s", dataset, exc)
                 continue
             stats = table_stats(con, dataset, date)
@@ -123,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     datasets = args.datasets or ["stock_daily"]
-    return run(datasets, args.date, args.source, args.db, as_of=args.as_of, report_only=args.report_only)
+    return run(
+        datasets, args.date, args.source, args.db,
+        as_of=args.as_of, report_only=args.report_only,
+    )
 
 
 if __name__ == "__main__":

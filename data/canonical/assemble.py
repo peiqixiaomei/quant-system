@@ -34,7 +34,7 @@ import re
 import sqlite3
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -324,8 +324,8 @@ def assemble_table(
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(
-                f"CREATE TEMP TABLE IF NOT EXISTS _replace_keys "
-                f"(code TEXT, trade_date DATE, PRIMARY KEY (code, trade_date))"
+                "CREATE TEMP TABLE IF NOT EXISTS _replace_keys "
+                "(code TEXT, trade_date DATE, PRIMARY KEY (code, trade_date))"
             )
             conn.execute("DELETE FROM _replace_keys")
             conn.executemany(

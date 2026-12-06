@@ -203,13 +203,16 @@ def render_markdown(report: dict) -> str:
         )
     lines += [
         "",
-        "口径：空值率 = NULL 行 / 总行数；缺失一律保留 NULL，不补 0（contracts/data-dictionary.md）。",
+        "口径：空值率 = NULL 行 / 总行数；缺失一律保留 NULL，不补 0"
+        "（contracts/data-dictionary.md）。",
         "as_of 覆盖 = 1 - as_of 为空的行数 / 总行数，必须 100%。",
     ]
     return "\n".join(lines) + "\n"
 
 
-def save_report(report: dict, out_dir: str | Path = "data/quality/reports", *, stem: str | None = None) -> dict:
+def save_report(
+    report: dict, out_dir: str | Path = "data/quality/reports", *, stem: str | None = None
+) -> dict:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     name = stem or f"quality_{report.get('trade_date') or 'all'}_{datetime.now():%Y%m%d_%H%M%S}"

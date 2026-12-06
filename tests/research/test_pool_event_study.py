@@ -485,7 +485,8 @@ def test_next_day_outcomes_separates_promotion_break_limit_down_and_absence():
     assert int(row["absent"]) == 1
     assert row["promoted_share"] == pytest.approx(0.25)
     # Shares must add to 1: no outcome is silently dropped.
-    assert sum(row[f"{c}_share"] for c in ("promoted", "broke", "limit_down", "absent")) == pytest.approx(1.0)
+    shares = sum(row[f"{c}_share"] for c in ("promoted", "broke", "limit_down", "absent"))
+    assert shares == pytest.approx(1.0)
 
 
 def test_next_day_outcomes_drops_rows_whose_next_day_is_a_pool_hole():

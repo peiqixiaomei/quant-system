@@ -496,7 +496,9 @@ def cmd_restore(args: argparse.Namespace) -> int:
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists() and not args.no_safety_copy:
-            safety = dst.with_name(dst.name + ".pre-restore-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+            safety = dst.with_name(
+                dst.name + ".pre-restore-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+            )
             _sqlite_backup(dst, safety)
             report["databases"].setdefault(kind, {})["safety_copy"] = str(safety)
         for suffix in ("-wal", "-shm"):

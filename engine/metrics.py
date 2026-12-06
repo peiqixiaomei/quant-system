@@ -90,7 +90,10 @@ def turnover(traded_notional: float, equity: list[float]) -> float:
 
 def summarize(equity: list[float], pnls: list[float], traded_notional: float) -> dict:
     return {
-        "total_return": round(equity[-1] / equity[0] - 1.0, 6) if len(equity) >= 2 and equity[0] > 0 else 0.0,
+        "total_return": (
+            round(equity[-1] / equity[0] - 1.0, 6)
+            if len(equity) >= 2 and equity[0] > 0 else 0.0
+        ),
         "annual_return": round(annualized_return(equity), 6),
         "sharpe": round(sharpe(equity), 6),
         "max_drawdown": round(max_drawdown(equity), 6),

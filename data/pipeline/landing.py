@@ -155,7 +155,9 @@ class Landing:
         return WriteResult(dataset, table, rows_in, written, stamp)
 
     # ------------------------------------------------------------------ UPSERT
-    def _upsert(self, table: str, columns: list[str], pk: tuple[str, ...], records: list[tuple]) -> int:
+    def _upsert(
+        self, table: str, columns: list[str], pk: tuple[str, ...], records: list[tuple]
+    ) -> int:
         col_list = ",".join(columns)
         placeholders = ",".join("?" * len(columns))
         updates = ",".join(f"{c}=excluded.{c}" for c in columns if c not in pk)
@@ -167,7 +169,9 @@ class Landing:
         return len(records)
 
     # ------------------------------------------------------------------ 无主键表
-    def _replace_by_key(self, table: str, columns: list[str], dataset: str, payload: pd.DataFrame) -> int:
+    def _replace_by_key(
+        self, table: str, columns: list[str], dataset: str, payload: pd.DataFrame
+    ) -> int:
         """lhb_seat 无声明主键：按 (code, trade_date) 先删后插，保证重跑幂等。"""
         col_list = ",".join(columns)
         placeholders = ",".join("?" * len(columns))

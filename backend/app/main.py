@@ -15,7 +15,7 @@ from . import business
 from . import db
 from . import reports_api
 from .auth import require_auth
-from .buckets import BUCKETS, histogram
+from .buckets import histogram
 from . import risk_api
 from . import signals_api
 

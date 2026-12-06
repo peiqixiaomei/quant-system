@@ -135,7 +135,9 @@ def test_markdown_is_deterministic_and_timestamp_free(dataset, dates):
     ds, _, _ = dataset()
     rep = build_daily_review(ds, TRADE_DATE, day_result=_day([_alert()]), pool_rows=[])
     md1 = render_markdown(rep)
-    md2 = render_markdown(build_daily_review(ds, TRADE_DATE, day_result=_day([_alert()]), pool_rows=[]))
+    md2 = render_markdown(
+        build_daily_review(ds, TRADE_DATE, day_result=_day([_alert()]), pool_rows=[])
+    )
     assert md1 == md2
     assert "2026-" not in md1  # 无生成时间戳
     assert DISCLAIMER in md1

@@ -4,10 +4,12 @@
 
 | dataset          | AkShare 接口                                   | 备注 |
 | ---------------- | ---------------------------------------------- | ---- |
-| stock_daily      | stock_zh_a_spot（新浪快照）                     | 单日全市场，未复权；turnover 缺失留 NULL |
+| stock_daily      | stock_zh_a_spot（新浪快照）                     | 单日全市场，未复权 |
+|                  |                                                | turnover 缺失留 NULL |
 | limit_up_pool    | stock_zt_pool_em / _zbgc_em / _dtgc_em          | zt/zb/dt 三类合并 |
 | lhb_seat         | stock_lhb_detail_em + stock_lhb_stock_detail_em | 逐股取营业部明细 |
-| fund_flow        | stock_fund_flow_individual（同花顺）            | 仅总净额，四档明细缺失留 NULL |
+| fund_flow        | stock_fund_flow_individual（同花顺）            | 仅总净额 |
+|                  |                                                | 四档明细缺失留 NULL |
 | sector_daily     | stock_board_industry_summary_ths + name_ths     | 行业板块 |
 | stock_fina       | stock_yjbb_em                                   | 契约缺表，落地会报错 |
 
@@ -120,7 +122,10 @@ class AkShareCollector(BaseCollector):
     @staticmethod
     def _limit_flags(code: str, name, close, pre_close,
                      trade_date: str | None = None) -> tuple[int | None, int | None]:
-        if close is None or pre_close is None or pd.isna(close) or pd.isna(pre_close) or pre_close <= 0:
+        if (
+            close is None or pre_close is None
+            or pd.isna(close) or pd.isna(pre_close) or pre_close <= 0
+        ):
             return None, None
         ratio = schema.limit_ratio(code, name, trade_date=trade_date)
         up = schema.is_at_limit(float(close), float(pre_close), ratio, up=True)
@@ -260,7 +265,9 @@ class AkShareCollector(BaseCollector):
         if summary is None or summary.empty:
             return schema.empty("sector_daily")
         try:
-            names = self._call(self.ak.stock_board_industry_name_ths, label="stock_board_industry_name_ths")
+            names = self._call(
+                self.ak.stock_board_industry_name_ths, label="stock_board_industry_name_ths"
+            )
         except CollectorError:
             names = None
         code_map: dict[str, str] = {}
@@ -297,7 +304,9 @@ class AkShareCollector(BaseCollector):
         return pd.DataFrame({
             "code": raw["股票代码"].map(schema.normalize_code),
             "report_date": quarter_end.strftime("%Y-%m-%d"),
-            "announce_date": pd.to_datetime(raw["最新公告日期"], errors="coerce").dt.strftime("%Y-%m-%d"),
+            "announce_date": (
+                pd.to_datetime(raw["最新公告日期"], errors="coerce").dt.strftime("%Y-%m-%d")
+            ),
             "roe": pd.to_numeric(raw["净资产收益率"], errors="coerce"),
             "revenue_yoy": pd.to_numeric(raw["营业总收入-同比增长"], errors="coerce"),
             "profit_yoy": pd.to_numeric(raw["净利润-同比增长"], errors="coerce"),
@@ -320,7 +329,10 @@ class AkShareCollector(BaseCollector):
             raise
         except Exception as exc:  # akshare 内部各种异常
             msg = str(exc)
-            if any(k in msg for k in ("ProxyError", "Max retries", "RemoteDisconnected", "Connection aborted")):
+            if any(
+                k in msg
+                for k in ("ProxyError", "Max retries", "RemoteDisconnected", "Connection aborted")
+            ):
                 raise SourceUnavailable(f"{label} 网络不可达: {msg[:160]}") from exc
             raise DataContractError(f"{label} 失败: {msg[:160]}") from exc
 

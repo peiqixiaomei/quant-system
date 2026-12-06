@@ -136,7 +136,11 @@ def test_get_report_rejects_bad_date(client):
 def test_list_reports_contract_fields(client, reports_db):
     _seed(
         reports_db,
-        [("2026-12-03", "daily_review"), ("2026-12-04", "daily_review"), ("2026-12-04", "research")],
+        [
+            ("2026-12-03", "daily_review"),
+            ("2026-12-04", "daily_review"),
+            ("2026-12-04", "research"),
+        ],
     )
     r = client.get("/reports")
     assert r.status_code == 200, r.text

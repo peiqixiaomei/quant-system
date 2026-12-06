@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from signals.base import Bar, Signal, SignalResult
+from signals.base import Signal, SignalResult
 
 DIRECTION_LONG = 1
 

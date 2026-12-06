@@ -127,7 +127,7 @@ def baostock_daily(code: str, start: str, end: str) -> tuple[list[dict], list[st
     out, suspended = [], []
     while rs.next():
         row = rs.get_row_data()
-        d, o, h, l, cl, v, amt, turn, pct = row[:9]
+        d, o, h, lo, cl, v, amt, turn, pct = row[:9]
         is_st = row[9] if len(row) > 9 else ""
         if not cl:
             continue
@@ -136,7 +136,7 @@ def baostock_daily(code: str, start: str, end: str) -> tuple[list[dict], list[st
             continue
         out.append({
             "code": code, "trade_date": d,
-            "open": float(o), "high": float(h), "low": float(l), "close": float(cl),
+            "open": float(o), "high": float(h), "low": float(lo), "close": float(cl),
             "volume": int(float(v)),
             "amount": float(amt) if amt else None,
             "turnover": float(turn) if turn else None,
