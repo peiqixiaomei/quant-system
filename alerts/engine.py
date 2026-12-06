@@ -175,7 +175,9 @@ class AlertStore:
                 a.evidence_key,
                 a.reason,
                 json.dumps(a.evidence, ensure_ascii=False, sort_keys=True),
-                json.dumps(result.rule_params.get(a.rule_id, {}), ensure_ascii=False, sort_keys=True),
+                json.dumps(
+                    result.rule_params.get(a.rule_id, {}), ensure_ascii=False, sort_keys=True
+                ),
                 DISCLAIMER,
                 now,
                 now,
@@ -250,4 +252,5 @@ class AlertStore:
 
 def _alert_id(a: Alert) -> str:
     """稳定 id：同 (rule, date, symbol, key) 重跑生成同一个 id。"""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{a.rule_id}|{a.trade_date}|{a.symbol}|{a.evidence_key}"))
+    key = f"{a.rule_id}|{a.trade_date}|{a.symbol}|{a.evidence_key}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))

@@ -66,7 +66,8 @@ def load_done(c: sqlite3.Connection, scope: str) -> dict[str, str]:
 
 def mark_done(c: sqlite3.Connection, scope: str, unit: str, rows: int, fp: str) -> None:
     c.execute(
-        "INSERT INTO ingest_state(scope,unit,status,rows,fingerprint,updated_at) VALUES(?,?,?,?,?,?) "
+        "INSERT INTO ingest_state(scope,unit,status,rows,fingerprint,updated_at) "
+        "VALUES(?,?,?,?,?,?) "
         "ON CONFLICT(scope,unit) DO UPDATE SET status='done',rows=excluded.rows,"
         "fingerprint=excluded.fingerprint,updated_at=excluded.updated_at",
         (scope, unit, "done", rows, fp, C.now_iso()))
@@ -453,13 +454,21 @@ def main(argv=None) -> int:
         dst = S.connect(args.db)
         S.ensure_schema(dst)
         if args.reset:
-            dst.execute("DELETE FROM ingest_state WHERE scope IN (%s)" % ",".join("?"*len(K.TABLES)), K.TABLES)
+            dst.execute(
+                "DELETE FROM ingest_state WHERE scope IN (%s)"
+                % ",".join("?" * len(K.TABLES)),
+                K.TABLES,
+            )
             dst.commit()
             print("[migrate] ingest_state reset")
         if args.fresh:
             for t in K.TABLES:
                 dst.execute(f"DELETE FROM {t}")
-            dst.execute("DELETE FROM ingest_state WHERE scope IN (%s)" % ",".join("?"*len(K.TABLES)), K.TABLES)
+            dst.execute(
+                "DELETE FROM ingest_state WHERE scope IN (%s)"
+                % ",".join("?" * len(K.TABLES)),
+                K.TABLES,
+            )
             dst.commit()
             print("[migrate] cleared 5 market tables + ingest_state")
 

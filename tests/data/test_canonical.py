@@ -38,10 +38,13 @@ def _make_source(path: Path) -> None:
         conn.executemany(
             "INSERT INTO sector_daily VALUES (?,?,?,?,?,?,?,?,?)",
             [
-                ("ths-gn-1", "算力", "2026-12-03", 1.2, None, None, None, None, "2026-12-03 15:30:00"),
+                ("ths-gn-1", "算力", "2026-12-03", 1.2,
+                 None, None, None, None, "2026-12-03 15:30:00"),
                 # 一级行业，供 stock_industry.sector_code 外键校验
-                ("ths-hy-881101", "种植业", "2026-12-03", 0.8, None, None, None, None, "2026-12-03 15:30:00"),
-                ("ths-hy-881102", "养殖业", "2026-12-03", 1.1, None, None, None, None, "2026-12-03 15:30:00"),
+                ("ths-hy-881101", "种植业", "2026-12-03", 0.8,
+                 None, None, None, None, "2026-12-03 15:30:00"),
+                ("ths-hy-881102", "养殖业", "2026-12-03", 1.1,
+                 None, None, None, None, "2026-12-03 15:30:00"),
             ],
         )
         conn.executemany(

@@ -44,7 +44,10 @@ class LongtouShouyin(Signal):
     version = "0.1.0"
     inputs = [
         {"dataset": "limit_up_pool", "fields": ["code", "trade_date", "board_count"]},
-        {"dataset": "stock_daily", "fields": ["open", "close", "pre_close", "pct_chg", "is_limit_down"]},
+        {
+            "dataset": "stock_daily",
+            "fields": ["open", "close", "pre_close", "pct_chg", "is_limit_down"],
+        },
     ]
     params = {
         "lookback": {"type": "int", "default": 10, "min": 3, "max": 60},

@@ -102,7 +102,9 @@ def run(con, ctx: Context) -> CheckResult:
     if delisted is None:
         res.metrics = {"delisted_source": None, "delisted_list_available": False,
                        "delisted_uncovered": None}
-        res.notes.append("未找到含 outDate 的退市清单（库内无 stock_basic，也未指定 --delisted-db）")
+        res.notes.append(
+            "未找到含 outDate 的退市清单（库内无 stock_basic，也未指定 --delisted-db）"
+        )
         res.add(Finding(
             check_id=res.id, kind="delisted_list_unavailable", severity="INFO",
             entity="stock_daily",

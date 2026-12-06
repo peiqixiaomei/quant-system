@@ -149,7 +149,8 @@ def check_uninitialized() -> None:
         "assert b['stock_daily_rows'] > 0, b\n"
         "r = c.get('/market/breadth', params={'date': '2026-12-04'})\n"
         "assert r.status_code in (200, 404), r.text\n"
-        "print('backend=%s rows=%s breadth=%s' % (b['backend'], b['stock_daily_rows'], r.status_code))\n"
+        "print('backend=%s rows=%s breadth=%s' % "
+        "(b['backend'], b['stock_daily_rows'], r.status_code))\n"
     )
     env = dict(os.environ)
     out = subprocess.run(
@@ -161,7 +162,9 @@ def check_uninitialized() -> None:
         encoding="utf-8",
         errors="replace",
     )
-    assert out.returncode == 0, f"未 init 直接请求失败:\nSTDOUT:\n{out.stdout}\nSTDERR:\n{out.stderr}"
+    assert out.returncode == 0, (
+        f"未 init 直接请求失败:\nSTDOUT:\n{out.stdout}\nSTDERR:\n{out.stderr}"
+    )
     print("[ok] 未 init 直接请求接口不崩", out.stdout.strip().splitlines()[-1])
 
 

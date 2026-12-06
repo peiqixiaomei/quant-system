@@ -36,7 +36,13 @@ class HighPositionZhaban(Rule):
             "用于持仓减仓与追高回避。"
         ),
         inputs=(
-            {"dataset": "stock_daily", "fields": ["open", "high", "low", "close", "pre_close", "turnover", "adj_factor", "is_st"]},
+            {
+                "dataset": "stock_daily",
+                "fields": [
+                    "open", "high", "low", "close", "pre_close", "turnover",
+                    "adj_factor", "is_st",
+                ],
+            },
         ),
         params={
             "lookback": {"type": "int", "default": 20, "min": 5, "max": 120},

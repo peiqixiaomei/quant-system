@@ -7,7 +7,8 @@ Baostock 是长连接 socket 协议，实测两个坑（均已在此封装）：
 覆盖数据集：
 | dataset     | Baostock 接口                              | 说明 |
 | ----------- | ------------------------------------------ | ---- |
-| stock_daily | query_history_k_data_plus(adjustflag=2)    | 前复权 OHLC，含 preclose/volume/amount/turn/pctChg |
+| stock_daily | query_history_k_data_plus(adjustflag=2)    | 前复权 OHLC |
+|             |                                            | 含 preclose/volume/amount/turn/pctChg |
 | calendar    | query_trade_dates                           | 交易日历（非契约数据集） |
 
 财务（stock_fina）未接入：契约 db-schema.sql 无此表，且 Baostock 财务接口按单股
@@ -132,7 +133,9 @@ class BaostockCollector(BaseCollector):
                     return rows
                 except (socket.timeout, TimeoutError, OSError, ConnectionError) as exc:
                     last = exc
-                    log.warning("baostock %s 超时/断连，重连重试 (%d/2): %s", label, attempt + 1, exc)
+                    log.warning(
+                        "baostock %s 超时/断连，重连重试 (%d/2): %s", label, attempt + 1, exc
+                    )
                     try:
                         self._reset()
                     except Exception as rexc:  # noqa: BLE001
@@ -190,7 +193,9 @@ class BaostockCollector(BaseCollector):
         return out
 
     # ------------------------------------------------------------- 全区间（回填用）
-    def history_range(self, code: str, start: str, end: str, *, adjustflag: str = "2") -> list[list[str]]:
+    def history_range(
+        self, code: str, start: str, end: str, *, adjustflag: str = "2"
+    ) -> list[list[str]]:
         """单股一次拉全区间日线（前复权默认）。回填按股循环调用，比逐日快。
 
         返回 Baostock 原始行（字段顺序同 `_DAILY_FIELDS`）。停牌行也返回，
@@ -205,7 +210,8 @@ class BaostockCollector(BaseCollector):
         )
 
     def adjust_events(self, code: str, start: str, end: str) -> list[list[str]]:
-        """单股复权因子事件表。列：code, dividOperateDate, foreAdjustFactor, backAdjustFactor, adjustFactor。
+        """单股复权因子事件表。列：code, dividOperateDate, foreAdjustFactor,
+        backAdjustFactor, adjustFactor。
 
         foreAdjustFactor 精确等于同日 qfq/raw（实测 6 位小数吻合），据此可推导任意交易日的
         adj_factor，无需再拉一遍不复权序列。
@@ -272,8 +278,14 @@ class BaostockCollector(BaseCollector):
                     "volume": _f(r[7]), "amount": _f(r[8]),
                     "turnover": _f(r[9]), "pct_chg": _f(r[10]),
                     "adj_factor": None,
-                    "is_limit_up": int(schema.is_at_limit(close, pre, ratio, up=True)) if close and pre else None,
-                    "is_limit_down": int(schema.is_at_limit(close, pre, ratio, up=False)) if close and pre else None,
+                    "is_limit_up": (
+                        int(schema.is_at_limit(close, pre, ratio, up=True))
+                        if close and pre else None
+                    ),
+                    "is_limit_down": (
+                        int(schema.is_at_limit(close, pre, ratio, up=False))
+                        if close and pre else None
+                    ),
                     "is_st": int(is_st),
                 })
         if failures and not rows:

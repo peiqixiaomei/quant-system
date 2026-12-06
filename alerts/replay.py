@@ -261,7 +261,8 @@ def format_markdown(table: Sequence[dict[str, Any]]) -> str:
     """
     lines = [
         "| 规则 id | 范围 | 触发次数 | 触发天数 | 股票数 | 持有期 | 样本数 | 聚类数 | 绝对均值 "
-        "| 同期市场均值 | 超额 | SE(cluster) | t(cluster) | t(iid，仅对照) | 胜率(绝对) | 胜率(超额) |",
+        "| 同期市场均值 | 超额 | SE(cluster) | t(cluster) | t(iid，仅对照) | 胜率(绝对) "
+        "| 胜率(超额) |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in table:
@@ -306,7 +307,9 @@ def frequency_table(days: Sequence[DayResult]) -> list[dict[str, Any]]:
                 "active_days": active_days,
                 "active_day_ratio": round(active_days / total, 3) if total else 0.0,
                 "alerts": sum(series),
-                "avg_alerts_per_active_day": round(sum(series) / active_days, 2) if active_days else 0.0,
+                "avg_alerts_per_active_day": (
+                    round(sum(series) / active_days, 2) if active_days else 0.0
+                ),
                 "every_day": active_days == total,
             }
         )

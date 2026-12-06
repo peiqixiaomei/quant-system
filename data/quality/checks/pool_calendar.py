@@ -145,7 +145,10 @@ def run(con, ctx: Context) -> CheckResult:
             impact={"tables": weak,
                     "detail": {t: availability[t] for t in weak}},
             samples=[],
-            note="sector_daily 的 rank/up_count/down_count 大量为 NULL；lhb_seat 仅覆盖近期少量交易日",
+            note=(
+                "sector_daily 的 rank/up_count/down_count 大量为 NULL；"
+                "lhb_seat 仅覆盖近期少量交易日"
+            ),
         ))
 
     # --- 4. 池表 code 覆盖（供结论行区分） ---

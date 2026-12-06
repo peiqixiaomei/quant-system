@@ -97,7 +97,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.format == "markdown":
             print("## 触发频率\n")
-            print("| 规则 id | 总交易日 | 触发天数 | 触发天数占比 | 触发条数 | 活跃日均条数 | 每天触发 |")
+            print("| 规则 id | 总交易日 | 触发天数 | 触发天数占比 | 触发条数 | 活跃日均条数 "
+                  "| 每天触发 |")
             print("|---|---:|---:|---:|---:|---:|---|")
             for f in payload["frequency"]:
                 print(

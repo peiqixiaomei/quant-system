@@ -15,7 +15,10 @@ AS_OF_TIME = time(15, 30)
 
 
 def cn_as_of(trade_date: str) -> str:
-    """trade_date(YYYY-MM-DD) -> 'YYYY-MM-DD 15:30:00'（本地口径，无时区后缀，SQLite TIMESTAMP 存法）。"""
+    """trade_date(YYYY-MM-DD) -> 'YYYY-MM-DD 15:30:00'。
+
+    本地口径，无时区后缀，SQLite TIMESTAMP 存法。
+    """
     return f"{trade_date} 15:30:00"
 
 

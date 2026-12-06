@@ -214,7 +214,8 @@ def render_report(results: dict[str, Any]) -> str:
         lines.append(f"| {int(board)} | " + " | ".join(cells) + " |")
     lines += [
         "",
-        f"> 2023 只有 {cov['days_2023_usable']} 个可用交易日（`up` 从 {cov['usable_start']} 起），该列样本量天然更小，"
+        f"> 2023 只有 {cov['days_2023_usable']} 个可用交易日"
+        f"（`up` 从 {cov['usable_start']} 起），该列样本量天然更小，"
         "年度间差异应先看 n 再看率。",
         "",
         "## 3. 炸板率（B，描述性；重点是 regime shift）",
@@ -421,7 +422,8 @@ def render_report(results: dict[str, Any]) -> str:
         "| --- | --- | --- | --- |",
         "| 探索性 | 已冻结的 train/test | `exploratory` | 只能写「在这个子集上观察到 X」 |",
         "| 稳健性 | 同上 + 分年/剔除极端日 | 仍是 `exploratory` | 排除「一个极端月份驱动结论」 |",
-        "| 确认性 | 2026-12-06 之后新增交易日 | `tested_pass` / `tested_fail` | 唯一能算 p 值的层 |",
+        "| 确认性 | 2026-12-06 之后新增交易日 | `tested_pass` / `tested_fail` "
+        "| 唯一能算 p 值的层 |",
         "",
         "确认性窗口由 `PLAN_FROZEN_ON = \"2026-12-06\"` 与 `_confirmatory_window()` 强制，"
         "起点永远是冻结日之后第一个交易日，不能手工挑区间；执行前不得查看该窗口。"
@@ -508,7 +510,9 @@ def run_study(db: str | Path) -> dict[str, Any]:
             "excluded_days": list(EXTREME_DAYS),
             "month": monthly[["label", "up", "break", "break_rate"]].to_dict(orient="records"),
             "breakpoint": bp,
-            "rolling_last": float(rolling.dropna().iloc[-1]) if rolling.notna().any() else float("nan"),
+            "rolling_last": (
+                float(rolling.dropna().iloc[-1]) if rolling.notna().any() else float("nan")
+            ),
             "rolling_min": float(rolling.min()),
             "rolling_max": float(rolling.max()),
         },
@@ -553,7 +557,10 @@ def _november_2026(data: PoolData) -> dict[str, Any]:
     for day in by_day.index:
         by_day.loc[day, "multi_board"] = int(multi_by_day.get(day, 0))
     return {
-        "by_day": {str(k.date()): {c: int(v) for c, v in row.items()} for k, row in by_day.iterrows()},
+        "by_day": {
+            str(k.date()): {c: int(v) for c, v in row.items()}
+            for k, row in by_day.iterrows()
+        },
         "multi_board": int(len(multi)),
     }
 

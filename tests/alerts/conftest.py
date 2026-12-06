@@ -55,7 +55,8 @@ class Builder:
         lo = min(o, close) if low is None else low
         # OR REPLACE：夹具先铺基准平盘，再用具体场景覆盖同日数据。
         self.conn.execute(
-            "INSERT OR REPLACE INTO stock_daily (code, trade_date, open, high, low, close, pre_close,"
+            "INSERT OR REPLACE INTO stock_daily "
+            "(code, trade_date, open, high, low, close, pre_close,"
             " volume, amount, pct_chg, turnover, adj_factor, is_st, is_limit_up,"
             " is_limit_down, as_of) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (

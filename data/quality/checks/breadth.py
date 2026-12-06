@@ -81,7 +81,10 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="unparseable_pct_chg", severity="WARN",
             entity="all_days",
-            message=f"{len(bad_parse)} 个交易日存在 pct_chg 非数值（空串/文本）的停牌外行，样本被静默丢弃",
+            message=(
+                f"{len(bad_parse)} 个交易日存在 pct_chg 非数值（空串/文本）的停牌外行，"
+                "样本被静默丢弃"
+            ),
             impact={"days": len(bad_parse),
                     "rows": sum(x["unparseable"] for x in bad_parse)},
             samples=bad_parse[: ctx.samples],

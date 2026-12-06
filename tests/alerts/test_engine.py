@@ -73,8 +73,14 @@ def test_store_removes_stale_alerts_when_params_change(dataset, dates, tmp_path)
     ds, _, _ = dataset(fill)
     t = dates[21]
     db = tmp_path / "alerts.db"
-    loose = run_day(ds, t, rule_ids=["abnormal_turnover"], overrides={"abnormal_turnover": {"min_turnover": 5}})
-    strict = run_day(ds, t, rule_ids=["abnormal_turnover"], overrides={"abnormal_turnover": {"min_turnover": 50}})
+    loose = run_day(
+        ds, t, rule_ids=["abnormal_turnover"],
+        overrides={"abnormal_turnover": {"min_turnover": 5}},
+    )
+    strict = run_day(
+        ds, t, rule_ids=["abnormal_turnover"],
+        overrides={"abnormal_turnover": {"min_turnover": 50}},
+    )
     assert loose.alerts and not strict.alerts
     with AlertStore(db) as store:
         store.save_day(loose, [get("abnormal_turnover")])

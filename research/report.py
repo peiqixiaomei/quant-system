@@ -236,8 +236,14 @@ def _cost_comment(results: dict[str, Any]) -> str:
     if np.isfinite(low30) and np.isfinite(low_gross) and np.isfinite(ab_gross):
         low_drag = low_gross - low30
         ab_drag = ab_gross - ab30
-        cheaper = "LOWVOL_20 对成本最不敏感" if low_drag <= ab_drag else "LOWVOL_20 成本拖累高于 ABTURN"
-        parts.append(f"{cheaper}（30bp 下年化成本 {_pct(low_drag, 1)}，ABTURN 为 {_pct(ab_drag, 1)}）")
+        cheaper = (
+            "LOWVOL_20 对成本最不敏感"
+            if low_drag <= ab_drag else "LOWVOL_20 成本拖累高于 ABTURN"
+        )
+        parts.append(
+            f"{cheaper}（30bp 下年化成本 {_pct(low_drag, 1)}，"
+            f"ABTURN 为 {_pct(ab_drag, 1)}）"
+        )
     parts.append("MOM_60_20 毛收益已为负，成本只会使其更差；ST_TRANS 分组无定义，不计算成本")
     return "；".join(parts) + "。"
 
@@ -249,7 +255,8 @@ def _factor_section(result: dict[str, Any], number: int) -> list[str]:
         f"### {number}. {meta['name']} v{meta['version']}",
         "",
         f"**公式**：`{meta['formula']}`。参数 `{meta['params']}`；lookback "
-        f"{meta['lookback']} 个交易日；窗口：{meta.get('window_note') or ('含当日' if meta['include_today'] else '不含当日')}；"
+        f"{meta['lookback']} 个交易日；窗口："
+        f"{meta.get('window_note') or ('含当日' if meta['include_today'] else '不含当日')}；"
         f"方向 {meta['direction']:+d}（评估时统一转为越大越好）；"
         f"截面 winsorize {_pct(meta['winsorize'][0], 0)} / {_pct(meta['winsorize'][1], 0)}。",
         "",

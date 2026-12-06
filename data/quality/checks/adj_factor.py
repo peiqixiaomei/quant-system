@@ -82,7 +82,10 @@ def run(con, ctx: Context) -> CheckResult:
         res.add(Finding(
             check_id=res.id, kind="adj_jump", severity="WARN",
             entity="stock_daily",
-            message=f"{len(jumps)} 处 adj_factor 单日跳变超过 2 倍或低于 1/2，需人工确认是否对应除权",
+            message=(
+                f"{len(jumps)} 处 adj_factor 单日跳变超过 2 倍或低于 1/2，"
+                "需人工确认是否对应除权"
+            ),
             impact={"rows": len(jumps), "codes": len({r["code"] for r in jumps})},
             samples=[dict(r) for r in jumps[: ctx.samples]],
             note="无外部除权表可对照，只提示不判错；同比例的价格跳变属于合法除权",

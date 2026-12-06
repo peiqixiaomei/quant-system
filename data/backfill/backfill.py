@@ -51,7 +51,8 @@ DEFAULT_START = "2020-09-30"
 DEFAULT_END = "2026-12-04"
 AS_OF_TIME = "15:30:00"
 # 复权事件必须从足够早的日期拉：区间首日之前最近一次除权事件决定该日的 foreAdjustFactor。
-# 若从 DEFAULT_START 起拉，会漏掉区间前事件，导致首段 adj_factor 为 NULL（实测 600000 漏 2020-07-23）。
+# 若从 DEFAULT_START 起拉，会漏掉区间前事件，导致首段 adj_factor 为 NULL
+# （实测 600000 漏 2020-07-23）。
 ADJ_EVENT_START = "1990-01-01"
 
 AUX_SCHEMA = """
@@ -310,7 +311,10 @@ def mark(con: sqlite3.Connection, code: str, status: str, rows: int,
         "VALUES (?,?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET "
         "status=excluded.status, rows=excluded.rows, elapsed=excluded.elapsed, "
         "error=excluded.error, updated_at=excluded.updated_at",
-        (code, status, rows, elapsed, error, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
+        (
+            code, status, rows, elapsed, error,
+            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        ),
     )
     con.commit()
 

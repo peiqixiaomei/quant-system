@@ -392,7 +392,10 @@ def build_h1_sample(
     bench = wide_open.shift(-cfg.hold_days) / wide_open.shift(-1) - 1
     bench_mean = bench.mean(axis=1)
     pool = data.up[data.up["board_count"] >= cfg.board_min]
-    pool = pool[(pool["trade_date"] >= pd.Timestamp(start)) & (pool["trade_date"] <= pd.Timestamp(end))]
+    pool = pool[
+        (pool["trade_date"] >= pd.Timestamp(start))
+        & (pool["trade_date"] <= pd.Timestamp(end))
+    ]
 
     counts = {
         "pool_candidates": int(len(pool)),

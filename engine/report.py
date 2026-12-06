@@ -1387,7 +1387,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
     a("| 项 | 原文档 | 本报告 |")
     a("| --- | --- | --- |")
     a(
-        "| 方法 | 逐票事件研究：每只命中票持 n 日，与同日等权比较 | 组合回测：每日取 score 前 5 等权、队列持有 H 日 |"
+        "| 方法 | 逐票事件研究：每只命中票持 n 日，与同日等权比较 "
+        "| 组合回测：每日取 score 前 5 等权、队列持有 H 日 |"
     )
     a("| 收益口径 | `close[i+n]/close[i]−1`，无成本 | T+1 开盘成交，含 5bps 滑点与全部费用 |")
     a("| 去重 | 同票 10 个交易日内只记首次 | 每日按 score 排序取前 5（天然限制重复） |")
@@ -1499,7 +1500,8 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
         a(f"| `{path}` | {desc} |")
     a("")
     a(
-        "更早的 T12 aux 改动（ST/行业主数据接入、`--aux-db`、ST 剔除对照档）见 `engine/report.py` 的 "
+        "更早的 T12 aux 改动（ST/行业主数据接入、`--aux-db`、ST 剔除对照档）见 "
+        "`engine/report.py` 的 "
         "`run_suite()` 与 `tests/engine/test_report_aux.py`，本节不再重复。"
     )
     a("")

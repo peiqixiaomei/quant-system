@@ -575,7 +575,10 @@ def checks() -> dict:
                 "对 Bonferroni 与 BH 拒绝数无影响"
             ),
             "method": "Bonferroni 与 Benjamini-Hochberg 同时报告",
-            "dependence": "各配置高度相关（同一份数据、同一信号族的嵌套参数），BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效",
+            "dependence": (
+                "各配置高度相关（同一份数据、同一信号族的嵌套参数），"
+                "BH 控 FDR 只在独立/PRDS 下严格，故 BH 为近似；Bonferroni 对任意相关有效"
+            ),
             "expected_fp": "m×alpha 是 complete null 下的期望假阳性数，不是「拒绝里有多少是错的」",
         },
         "lookahead": {

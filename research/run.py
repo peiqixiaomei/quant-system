@@ -87,7 +87,11 @@ def _conclusion(result: dict[str, object], min_sections: int = 30) -> dict[str, 
     if not np.isfinite(ls["ann_return"]) or ls["ann_return"] <= 0:
         return {"status": "无效", "reason": "test 多空年化为负"}
     if not np.isfinite(mono) or mono < 0.4 - 1e-9:
-        return {"status": "待定", "reason": "test 分组单调性弱（< 0.4）", "top_reversed": top_reversed}
+        return {
+            "status": "待定",
+            "reason": "test 分组单调性弱（< 0.4）",
+            "top_reversed": top_reversed,
+        }
     if top_reversed:
         return {
             "status": "待定",

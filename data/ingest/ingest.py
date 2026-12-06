@@ -387,7 +387,8 @@ def main(argv=None) -> int:
 
     if not args.dry_run:
         dst.execute(
-            "INSERT INTO ingest_log(run_id,phase,scope,unit,rows,skipped,detail,started_at,finished_at)"
+            "INSERT INTO ingest_log("
+            "run_id,phase,scope,unit,rows,skipped,detail,started_at,finished_at)"
             " VALUES(?,?,?,?,?,?,?,?,?)",
             (run_id, "ingest", "stock_daily", f"{start}..{end}", written, 0,
              json.dumps({"codes": len(touched), "pool_rows": pool_rows}, ensure_ascii=False),

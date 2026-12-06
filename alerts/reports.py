@@ -179,7 +179,9 @@ def _compute_signals(db_path: str | Path, trade_date: str) -> list[dict[str, Any
     return out
 
 
-def replay_window(dataset: Dataset, trade_date: str, replay_start: str | None) -> tuple[str, dict[str, Any]]:
+def replay_window(
+    dataset: Dataset, trade_date: str, replay_start: str | None
+) -> tuple[str, dict[str, Any]]:
     """回放窗口：默认取 dataset 内 trade_date 及之前的全部交易日（确定性，写入报告）。
 
     ``Dataset`` 已按 ``end=trade_date`` 载入，物理上不含未来行；窗口显式写进报告，
