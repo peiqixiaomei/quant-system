@@ -294,6 +294,62 @@ def test_engine_store_splice_is_qfq_continuous():
     store.validate_adj_factor(NEW)
 
 
+def test_pool_study_load_returns_splice_is_continuous(tmp_path):
+    """``research/pool_study.load_returns`` 直读 stock_daily，也必须接映射。"""
+    from research.pool_study import load_returns
+
+    frame = _splice_panel()
+    path = tmp_path / "pool_splice.db"
+    conn = sqlite3.connect(path)
+    try:
+        frame.to_sql("stock_daily", conn, index=False)
+    finally:
+        conn.close()
+
+    wide, daily = load_returns(path)
+    assert OLD not in wide.columns
+    assert list(wide.columns).count(NEW) == 1
+    series = wide[NEW].dropna()
+    # 旧段重标、切换日新段不动：拼接收益 == pct_chg，不是裸比 -6.30%
+    assert series.loc[pd.Timestamp("2025-02-14")] == pytest.approx(OLD_CLOSE * K)
+    assert series.loc[pd.Timestamp(SWITCH)] == pytest.approx(NEW_CLOSE)
+    splice_return = series.loc[pd.Timestamp(SWITCH)] / series.loc[
+        pd.Timestamp("2025-02-14")] - 1.0
+    assert splice_return == pytest.approx(NEW_PCT_CHG, abs=1e-12)
+    # 302132 一条序列、每日一行
+    assert daily.loc[NEW].index.nunique() == 4
+
+
+def test_pool_study_splice_matches_real_switch_prices(tmp_path):
+    """用 canonical 实测价：拼接日 close 收益必须是 -5.7772%，不是 -7.0714%。"""
+    from research.pool_study import load_returns
+
+    frame = pd.DataFrame([
+        {"code": OLD, "trade_date": pd.Timestamp("2025-02-14"), "open": 71.89,
+         "pre_close": 72.30, "close": 72.18, "is_st": 0},
+        {"code": NEW, "trade_date": pd.Timestamp(SWITCH), "open": 72.9638847,
+         "pre_close": 71.1886077, "close": 67.07588265, "is_st": 0},
+    ])
+    path = tmp_path / "real_splice.db"
+    conn = sqlite3.connect(path)
+    try:
+        frame.to_sql("stock_daily", conn, index=False)
+    finally:
+        conn.close()
+
+    wide, daily = load_returns(path)
+    old_close = 72.18 * K
+    new_close = 67.07588265
+    assert daily.loc[(NEW, pd.Timestamp("2025-02-14")), "close"] == pytest.approx(old_close)
+    assert daily.loc[(NEW, pd.Timestamp(SWITCH)), "close"] == pytest.approx(new_close)
+    assert new_close / old_close - 1.0 == pytest.approx(-0.057772, abs=5e-7)
+    # 不重标就是虚假的 -7.0714%
+    assert new_close / 72.18 - 1.0 == pytest.approx(-0.070714, abs=5e-6)
+    assert daily.loc[(NEW, pd.Timestamp(SWITCH)), "pre_close"] == pytest.approx(old_close)
+    # open 面板同样只保留一条 302132 序列
+    assert list(wide.columns) == [NEW]
+
+
 def test_alerts_dataset_does_not_double_count():
     from alerts.context import Bar, Dataset
 

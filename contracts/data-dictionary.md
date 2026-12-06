@@ -159,9 +159,13 @@ stock_fina：code, report_date, announce_date, roe, revenue_yoy, profit_yoy, as_
   （`300114.close / 302132.close == 300114.adj_factor`，逐日 volume/amount 相等），
   不是回填缺失；其余 78 行是 G14 新股首端缺失。巡检口径不变（item 75/83 范围）。
 - **不升契约版本**：不改 schema、不删行、不改 `adj_factor`，`openapi.yaml` 保持
-  `0.9.0`。接入口：`research/data.py`（`MarketData` 载入）、`engine/data.py`
+  `0.9.0`。接入口（读取层）：`research/data.py`（`MarketData` 载入）、`engine/data.py`
   （`DataStore.from_rows`）、`alerts/context.py`（`Dataset`）、`signals/view.py`
-  （`MarketView`）。映射表、行过滤与重标系数唯一来源均为 `data/security_map.py`。
+  （`MarketView`）、`research/pool_study.py`（`load_returns`，供 `pool_h1` /
+  `pool_report`）、`backend/app/db.py`（`daily_page` / `latest_closes` /
+  `pct_chg_values`，即 `/market/daily`、`/market/breadth` 与持仓估值）、
+  `signals/auxdata.py`（历史 ST 按 canonical 裸码入库）。映射表、行过滤与重标
+  系数唯一来源均为 `data/security_map.py`。
 
 ## 版本变更
 
