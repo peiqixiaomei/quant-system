@@ -189,6 +189,18 @@ def _render_limits_section(sample_overrides: dict) -> str:
     return text[start:end]
 
 
+def _render_advice_section(sample_overrides: dict) -> str:
+    """Render the report and return the next-steps section."""
+    import research.report as report
+
+    results = _report_inputs()
+    results["sample"].update(sample_overrides)
+    text = report.render_report(results)
+    start = text.index("## 7. 下一步建议")
+    end = text.index("## 8. ST 事件研究")
+    return text[start:end]
+
+
 def _report_inputs() -> dict:
     return {
         "generated_at": "2026-12-05T00:00:00",
@@ -285,6 +297,27 @@ def test_limits_section_partial_coverage_keeps_backfill_wording():
     limits = _render_limits_section({"pool_codes": 579})
     assert "回填仍在进行" in limits
     assert "数据补齐后必须重跑" in limits
+
+
+def test_advice_section_full_coverage_drops_backfill_wording():
+    section = _render_advice_section(
+        {
+            "boards": {
+                "SH main": 1743,
+                "SZ main": 1536,
+                "ChiNext": 1428,
+                "STAR": 620,
+            },
+            "pool_codes": 5303,
+        }
+    )
+    assert "数据补齐后" not in section
+    assert "字段补齐、样本期延长后按同一代码重跑" in section
+
+
+def test_advice_section_partial_coverage_keeps_backfill_wording():
+    section = _render_advice_section({"pool_codes": 579})
+    assert "数据补齐后按同一代码重跑" in section
 
 
 def test_partial_banner_uses_shared_market_size_constant():
