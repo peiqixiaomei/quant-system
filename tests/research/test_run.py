@@ -141,9 +141,13 @@ def test_coverage_banner_reports_full_coverage_at_market_scale():
     }
     banner = "\n".join(_coverage_banner({"sample": sample}))
     assert "5327 只股票的**全量**快照" in banner
-    assert "合格池 5303 只" in banner
-    assert "创业板 952 只" in banner
-    assert "科创板 616 只" in banner
+    # 合格池口径（pool_boards）：科创板 616 只。
+    assert (
+        "合格池 5303 只（沪市主板 1737 只、深市主板 1529 只、"
+        "创业板 952 只、科创板 616 只、其他 469 只）"
+    ) in banner
+    # 快照口径（boards）：同一段后半句必须明说口径，科创板是 620 只，不能与 616 混用。
+    assert "快照中创业板 952 只、科创板 620 只" in banner
     assert "部分回填" not in banner
     assert "回填完成后必须用同一代码重跑" not in banner
     assert "覆盖仍然有限" not in banner

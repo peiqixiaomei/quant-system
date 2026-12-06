@@ -101,8 +101,8 @@ def _coverage_banner(results: dict[str, Any]) -> list[str]:
             f"> 本报告基于 {total} 只股票的**全量**快照，合格池 {pool} 只"
             f"（{_board_breakdown(pool_boards)}）。"
             f"全市场约 {FULL_MARKET_CODES:,} 只，快照总数已达全市场规模，"
-            f"成长板块（创业板 {boards.get('ChiNext', 0)} 只、"
-            f"科创板 {boards.get('STAR', 0)} 只）无系统性缺失。",
+            f"快照中创业板 {boards.get('ChiNext', 0)} 只、"
+            f"科创板 {boards.get('STAR', 0)} 只，成长板块无系统性缺失。",
             *warnings("。"),
             "",
         ]
