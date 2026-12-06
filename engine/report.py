@@ -30,6 +30,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+from data.security_map import canonical_symbol
 from engine import costs, methodology, robustness
 from engine.calendar import TradingCalendar
 from engine.cohort import CohortBacktest, CohortConfig, _closes_by_date, run_walkforward_cohorts
@@ -250,8 +251,8 @@ def run_suite(db: str, start: str = START, end: str = END, aux_db: str | None = 
         },
         "data_version": {
             **store.version(),
-            # 库内股票池大小（stock_meta 行数），全量判据的分母；为 None 时报告回退
-            # 到 FULL_MARKET_CODES 并注明回退原因。
+            # 库内股票池大小（stock_meta 代码按换代码映射去重后的只数），全量判据的
+            # 分母；为 None 时报告回退到 FULL_MARKET_CODES 并注明回退原因。
             "pool_codes": market_pool_codes(db),
         },
         "load_seconds": load_seconds,
@@ -603,19 +604,25 @@ def _pct(x: float | None) -> str:
 
 # 全市场股票数的**回退常量**：T7 旧库 stock_meta 实测 5327 只（sh/sz，不含北交所）。
 # 报告优先用 payload 里实测的库内股票池大小（``data_version["pool_codes"]``，由
-# run_suite 只读查询 canonical 库的 ``stock_meta`` 行数）；只有 stock_meta 表不存在
-# 或计数为 0 时才回退到本常量，并在正文注明这是回退值。本常量只是历史快照，
-# 新股上市/退市会让它漂移，不能当作当前事实。
+# run_suite 只读查询 canonical 库的 ``stock_meta`` 并**按换代码映射去重**）；只有
+# stock_meta 表不存在或计数为 0 时才回退到本常量，并在正文注明这是回退值。本常量
+# 只是历史快照，新股上市/退市会让它漂移，不能当作当前事实。
 FULL_MARKET_CODES = 5327
 FULL_COVERAGE_THRESHOLD = 0.99
 
 
 def market_pool_codes(db_path: str | Path) -> int | None:
-    """库内股票池大小：``stock_meta`` 行数（只读）。
+    """库内股票池大小：``stock_meta`` 代码按换代码映射去重后的只数（只读）。
 
     全量判据的分母。``stock_meta`` 缺失或为空时返回 None，调用方回退到
     ``FULL_MARKET_CODES`` 并在报告中说明回退原因。alerts 侧复用本函数，
     保证两处口径一致。
+
+    ``stock_meta`` 没有 ``trade_date``，无法用 ``valid_row_sql``；但换代码的
+    两个代码在表里各占一行、代表同一只证券（item 74 方案③），因此取 code
+    列表后在 Python 里按 ``canonical_symbol`` 去重，而不是 ``COUNT(*)``。
+    否则分子（``DataStore.version()["codes"]``，已映射）会比分母少 1，
+    报告出现「5326 / 5327 = 99.98%」的假缺口。
     """
     path = Path(db_path)
     if not path.is_file():
@@ -626,9 +633,8 @@ def market_pool_codes(db_path: str | Path) -> int | None:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_meta'"
         ).fetchone() is None:
             return None
-        row = conn.execute("SELECT COUNT(*) FROM stock_meta").fetchone()
-        count = int(row[0]) if row else 0
-        return count or None
+        codes = [str(row[0]) for row in conn.execute("SELECT code FROM stock_meta")]
+        return len({canonical_symbol(code) for code in codes}) or None
     finally:
         conn.close()
 
@@ -1236,8 +1242,9 @@ def render_markdown(payload: dict, run_hashes: list[tuple[str, str]] | None = No
             "两版并列，用于量化 ST 剔除到底影响多少。"
         )
     a("")
-    # 分母优先用 run_suite 从 canonical 库实测的 stock_meta 行数；只有该表缺失或为
-    # 空（pool_codes 为 None）时才回退到历史常量，并在正文注明回退原因。
+    # 分母优先用 run_suite 从 canonical 库实测的 stock_meta 代码数（按换代码映射
+    # 去重）；只有该表缺失或为空（pool_codes 为 None）时才回退到历史常量，并在正文
+    # 注明回退原因。
     pool_codes = dv.get("pool_codes")
     fallback = not pool_codes
     pool_size = FULL_MARKET_CODES if fallback else pool_codes

@@ -17,6 +17,32 @@ def test_snapshot_loader_is_bounded_and_reports_provenance(snapshot):
     assert len(info.sha256) == 64
     assert market.as_of == market.dates.max()
     assert market.wide("close").index.max() == market.as_of
+    # 无换代码的快照：库级与映射口径相同，两个新字段都必须给出。
+    assert info.codes_canonical == info.codes
+    assert info.rows_canonical == info.rows
+    assert info.as_dict()["codes_canonical"] == info.codes
+
+
+def test_snapshot_counts_alias_code_once(tmp_path):
+    """换代码：库级 codes 保留两个代码，映射口径只算一只（item 74 方案③）。"""
+    from tests.research.conftest import make_panel, write_sqlite
+
+    dates = pd.bdate_range("2024-01-01", periods=10)
+    panel = make_panel(dates, ["300114.SZ", "302132.SZ", "000001.SZ"])
+    path = write_sqlite(tmp_path / "alias.db", panel)
+
+    from research.data import snapshot_info
+
+    info = snapshot_info(path)
+    # 库级：3 个代码、30 行（302132 切换日前的镜像行仍在盘上）。
+    assert info.codes == 3
+    assert info.rows == 30
+    # 映射口径：300114 折叠进 302132，302132 切换日前的 10 行镜像丢弃。
+    assert info.codes_canonical == 2
+    assert info.rows_canonical == 20
+    market, _ = load_snapshot(path)
+    assert market.snapshot_summary()["codes"] == info.codes_canonical
+    assert len(market.frame) == info.rows_canonical
 
 
 def test_at_rejects_later_as_of(snapshot):

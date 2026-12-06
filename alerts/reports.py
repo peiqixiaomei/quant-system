@@ -72,7 +72,7 @@ def load_pool_rows(db_path: str | Path, trade_date: str) -> list[dict[str, Any]]
 
 
 def load_market_pool_size(db_path: str | Path) -> int | None:
-    """库内股票池大小（``stock_meta`` 行数）；库/表缺失或为空时返回 None。
+    """库内股票池大小（``stock_meta`` 代码按换代码映射去重）；缺失/为空返回 None。
 
     只读计数，与 ``engine.report.market_pool_codes`` 共用同一实现，保证 engine
     与 alerts 两侧的全量判据分母口径一致。
@@ -83,20 +83,25 @@ def load_market_pool_size(db_path: str | Path) -> int | None:
 
 
 def load_market_pool_covered(db_path: str | Path) -> int | None:
-    """库内已有日线的 distinct code 数（``stock_daily`` 全表，只读）。
+    """库内已有日线的代码数（``stock_daily`` 全表，只读，按换代码映射去重）。
 
-    库级覆盖判据的分子，与 ``load_market_pool_size``（分母）同口径：回答「这个库
-    回填完了没有」，不按 ``trade_date`` 截断。库/表缺失时返回 None，调用方回退到
+    覆盖判据的分子，与 ``load_market_pool_size``（分母）同口径：回答「这个库回填
+    完了没有」，不按 ``trade_date`` 截断。库/表缺失时返回 None，调用方回退到
     ``Dataset`` 的 as-of 计数。
+
+    与分母一样按 ``canonical_symbol`` 折叠换代码（300114.SZ -> 302132.SZ）；若这里
+    仍用 ``COUNT(DISTINCT code)``，分子会比映射后的分母多 1，覆盖率被 cap 成 100%。
     """
+    from data.security_map import canonical_symbol
+
     conn = _read_only(db_path)
     if conn is None:
         return None
     try:
         if not _has_table(conn, "stock_daily"):
             return None
-        row = conn.execute("SELECT COUNT(DISTINCT code) FROM stock_daily").fetchone()
-        return int(row[0]) if row else None
+        codes = [str(row[0]) for row in conn.execute("SELECT DISTINCT code FROM stock_daily")]
+        return len({canonical_symbol(code) for code in codes}) or None
     finally:
         conn.close()
 

@@ -231,6 +231,25 @@ def test_market_pool_codes_reads_stock_meta(main_db, tmp_path):
     assert report.market_pool_codes(str(tmp_path / "missing.db")) is None
 
 
+def test_market_pool_codes_folds_code_changes(main_db, tmp_path):
+    """换代码（300114.SZ -> 302132.SZ）在 stock_meta 里算一只，不是两只。
+
+    分子 ``DataStore.version()["codes"]`` 已按映射去重；分母若仍用 COUNT(*)，
+    报告会写出「5326 / 5327 = 99.98%」的假缺口。
+    """
+    conn = sqlite3.connect(main_db)
+    try:
+        conn.executemany(
+            "INSERT INTO stock_meta (code, as_of) VALUES (?, ?)",
+            [("300114.SZ", "2026-12-04"), ("302132.SZ", "2026-12-04")],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    # 原有 2 只 + 换代码的两行折叠成 1 只。
+    assert report.market_pool_codes(main_db) == 3
+
+
 def test_run_suite_records_pool_codes_from_db(main_db, tmp_path):
     """payload 的 pool_codes 是库内实测值；没有 stock_meta 时为 None。"""
     payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])

@@ -323,6 +323,20 @@ def test_load_market_pool_covered_counts_distinct_codes(make_db):
     assert load_market_pool_covered("missing.db") is None
 
 
+def test_load_market_pool_covered_folds_code_changes(make_db):
+    """分子与分母同口径：换代码的两个代码只算一只。"""
+    from alerts.reports import load_market_pool_covered
+
+    def fill(b):
+        b.flat(BASE, ["2025-01-06", "2025-01-07"], price=10.0)
+        b.bar("300114.SZ", "2025-01-07", close=11.0, pre_close=10.0)
+        b.bar("302132.SZ", "2025-01-07", close=11.0, pre_close=10.0)
+
+    path = make_db(fill)
+    # 600000.SH + 300114.SZ/302132.SZ（折叠为 1）= 2。
+    assert load_market_pool_covered(path) == 2
+
+
 # ---------------------------------------------------------------- 空数据日
 def test_empty_day_does_not_crash_and_says_no_data(dataset):
     ds, _, _ = dataset()
