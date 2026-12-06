@@ -12,7 +12,10 @@
   但 foreAdjustFactor 仍是旧值时，整行重定基到次日基准（见 ``rebase_k``），pct_chg 不变。
 - is_limit_up/down：板别阈值 + 收盘=最高/最低（与 T3 同口径，复用 data.migrate.common）。
 - as_of：trade_date 15:30:00（逐行，与 T3 一致）。
-- 停牌（tradestatus=0）：不落 stock_daily（与单日采集口径一致，见报告）。
+- 停牌判定：``tradestatus != 1`` **且** volume 为空/0 才不落 stock_daily。
+  只按 tradestatus 丢弃会误伤「标 0 但有真实成交」的行（2024-06-13 实测：
+  600647.SH 涨停 +9.15%、600766.SH 跌停 -10.00%，OHLC/volume/pctChg 齐全），
+  同一天另外 11 只 volume 为空的真停牌仍丢弃。
 
 幂等：按 (code, trade_date) UPSERT；backfill_state 记录已完成股票，--resume 跳过。
 
@@ -122,6 +125,35 @@ def _f(v) -> float | None:
 PRICE_TOL = 0.011
 REL_TOL = 1e-4
 PRICE_QUANT = Decimal("0.00000001")
+
+# _DAILY_FIELDS 里的下标：volume=7，tradestatus=11
+VOLUME_IDX = 7
+TRADESTATUS_IDX = 11
+
+
+def has_traded(row: list[str]) -> bool:
+    """该行是否有真实成交：volume 可解析且 > 0。
+
+    停牌行 Baostock 返回 volume 空串（不是 0），故空串/None/0/负数一律视为无成交。
+    """
+    if len(row) <= VOLUME_IDX:
+        return False
+    vol = _f(row[VOLUME_IDX])
+    return vol is not None and vol > 0
+
+
+def is_suspended(row: list[str]) -> bool:
+    """停牌判定：tradestatus 非 1 **且** 无成交量，两条同时满足才算停牌。
+
+    只按 tradestatus 丢弃会误伤「标 0 但含真实成交」的行：2024-06-13 Baostock 对
+    002087.SZ / 600647.SH / 600766.SH / 603133.SH 返回 tradestatus=0，但 OHLC /
+    volume / pctChg 齐全（600647 +9.15% 涨停、600766 -10.00% 跌停），属真实成交；
+    同日另有 11 只 tradestatus=0 且 volume 为空的票才是真停牌。
+    因此以成交量为准：有量就保留，无量才丢弃。
+    """
+    if len(row) <= TRADESTATUS_IDX:
+        return True
+    return row[TRADESTATUS_IDX] != "1" and not has_traded(row)
 
 
 def _dec(v) -> Decimal | None:
@@ -234,8 +266,8 @@ def build_rows(code: str, raw_rows: list[list[str]],
         d = r[0]
         if not d:
             continue
-        # 停牌不入库（与单日采集口径一致）
-        if r[11] != "1":
+        # 停牌不入库：仅当 tradestatus 非 1 且无成交量（见 is_suspended 的实测依据）
+        if is_suspended(r):
             continue
         close = _f(r[5])
         pre_source = _f(r[6])
