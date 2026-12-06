@@ -82,6 +82,25 @@ def load_market_pool_size(db_path: str | Path) -> int | None:
     return market_pool_codes(db_path)
 
 
+def load_market_pool_covered(db_path: str | Path) -> int | None:
+    """库内已有日线的 distinct code 数（``stock_daily`` 全表，只读）。
+
+    库级覆盖判据的分子，与 ``load_market_pool_size``（分母）同口径：回答「这个库
+    回填完了没有」，不按 ``trade_date`` 截断。库/表缺失时返回 None，调用方回退到
+    ``Dataset`` 的 as-of 计数。
+    """
+    conn = _read_only(db_path)
+    if conn is None:
+        return None
+    try:
+        if not _has_table(conn, "stock_daily"):
+            return None
+        row = conn.execute("SELECT COUNT(DISTINCT code) FROM stock_daily").fetchone()
+        return int(row[0]) if row else None
+    finally:
+        conn.close()
+
+
 def load_alert_day(alerts_db: str | Path, trade_date: str) -> DayResult | None:
     """读预警库当日结果；库/表缺失或当日无行时返回 None（调用方改走 run_day）。"""
     conn = _read_only(alerts_db)
@@ -230,6 +249,7 @@ def build_and_store(
     day = load_alert_day(alerts_path, trade_date)
     signals = load_signal_runs(db_path, trade_date) if include_signals else None
     market_pool_size = load_market_pool_size(db_path)
+    market_pool_covered = load_market_pool_covered(db_path)
 
     if report_type == "daily_review":
         content = build_report(
@@ -240,6 +260,7 @@ def build_and_store(
             signal_runs=signals,
             pool_rows=load_pool_rows(db_path, trade_date),
             market_pool_size=market_pool_size,
+            market_pool_covered=market_pool_covered,
         )
     else:
         table = None
@@ -257,6 +278,7 @@ def build_and_store(
             replay_table=table,
             replay_window=window,
             market_pool_size=market_pool_size,
+            market_pool_covered=market_pool_covered,
         )
     markdown = render_markdown(content)
     return store_report(
@@ -391,6 +413,8 @@ __all__ = [
     "get_report",
     "list_reports",
     "load_alert_day",
+    "load_market_pool_covered",
+    "load_market_pool_size",
     "load_pool_rows",
     "load_signal_runs",
     "reports_path",
