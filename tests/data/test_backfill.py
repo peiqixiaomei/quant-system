@@ -183,6 +183,60 @@ def test_build_rows_st_uses_5pct_band():
     assert df.iloc[0]["is_limit_up"] == 1
 
 
+# ---------------------------------------------------------------- amount 前值守卫
+def _amount_row(d, amount, volume, close=5.9):
+    r = _raw(d, close, close, volume=str(volume))
+    r[8] = str(amount)  # amount 下标
+    return r
+
+
+def test_amount_prev_value_flags_equal_amount_diff_volume():
+    raw = [
+        _amount_row("2024-01-02", 1500, 1000),
+        _amount_row("2024-01-03", 1500, 1200),   # amount 相同、volume 不同 -> 可疑
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    suspects = B.amount_prev_value_suspects(df)
+    assert suspects["trade_date"].tolist() == ["2024-01-03"]
+
+
+def test_amount_prev_value_ignores_equal_amount_equal_volume():
+    # amount 与 volume 都相等（极端低流动性 / 停牌前后）-> 不告警
+    raw = [
+        _amount_row("2024-01-02", 1500, 1000),
+        _amount_row("2024-01-03", 1500, 1000),
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    assert B.amount_prev_value_suspects(df).empty
+
+
+def test_amount_prev_value_ignores_changing_amount():
+    raw = [
+        _amount_row("2024-01-02", 1500, 1000),
+        _amount_row("2024-01-03", 1800, 1200),
+    ]
+    df = B.build_rows("600000.SH", raw, [])
+    assert B.amount_prev_value_suspects(df).empty
+
+
+def _row_dict(d, amount, volume):
+    return {"code": "600000.SH", "trade_date": d, "open": 5.9, "high": 5.9,
+            "low": 5.9, "close": 5.9, "pre_close": 5.9, "volume": volume,
+            "amount": amount, "pct_chg": 0.0, "turnover": 0.5, "adj_factor": 1.0,
+            "is_limit_up": 0, "is_limit_down": 0, "is_st": 0,
+            "as_of": f"{d} 15:30:00"}
+
+
+def test_count_amount_prev_value_on_db(con):
+    rows = [
+        _row_dict("2024-01-02", amount=1500.0, volume=1000),
+        _row_dict("2024-01-03", amount=1500.0, volume=1200),
+        _row_dict("2024-01-04", amount=1500.0, volume=1200),  # volume 也等 -> 不计
+    ]
+    Landing(con).write(pd.DataFrame(rows), "stock_daily")
+    assert B.count_amount_prev_value(con) == 1
+
+
 # ---------------------------------------------------------------- 幂等与断点
 @pytest.fixture()
 def con(tmp_path):
