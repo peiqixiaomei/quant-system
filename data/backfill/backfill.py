@@ -248,6 +248,37 @@ def scale_price(v, k: Decimal) -> float | None:
     return float((x * k).quantize(PRICE_QUANT, rounding=ROUND_HALF_UP))
 
 
+def amount_prev_value_suspects(df: pd.DataFrame) -> pd.DataFrame:
+    """单股 DataFrame 中 amount 疑似复用了前一交易日的行（WARN 用，不丢弃）。
+
+    Baostock 在 2020-11-09 / 2020-12-09 / 2022-07-20 对连续代码段返回前一日
+    amount，重采也拿不到正确值，只能靠告警暴露。判据用「amount 相等 **且**
+    volume 不等」：停牌前后或极端低流动性下 amount 真可能相等，只有 volume
+    变了而 amount 没变才可疑。
+    """
+    if df is None or len(df) < 2:
+        return df.iloc[0:0] if df is not None else pd.DataFrame()
+    s = df.sort_values("trade_date")
+    prev_amount = s["amount"].shift(1)
+    prev_volume = s["volume"].shift(1)
+    same_vol = (s["volume"] == prev_volume) | (s["volume"].isna() & prev_volume.isna())
+    mask = (s["amount"].notna() & prev_amount.notna()
+            & (s["amount"] == prev_amount) & ~same_vol)
+    return s[mask]
+
+
+def count_amount_prev_value(con: sqlite3.Connection) -> int:
+    """全库命中数：同一 code 相邻行 amount 完全相等但 volume 不等。"""
+    return con.execute(
+        "WITH s AS (SELECT code, amount, volume, "
+        "LAG(amount) OVER (PARTITION BY code ORDER BY trade_date) AS pa, "
+        "LAG(volume) OVER (PARTITION BY code ORDER BY trade_date) AS pv "
+        "FROM stock_daily) "
+        "SELECT COUNT(*) FROM s WHERE amount IS NOT NULL AND pa IS NOT NULL "
+        "AND amount = pa AND (volume IS NOT pv)"
+    ).fetchone()[0]
+
+
 def build_rows(code: str, raw_rows: list[list[str]],
                events: list[list[str]]) -> pd.DataFrame:
     """把 Baostock 原始行 + 复权事件转成契约列 DataFrame（不含 as_of）。
@@ -359,6 +390,8 @@ class RunStats:
     skipped: int = 0
     failed: list[dict] = field(default_factory=list)
     rows: int = 0
+    amount_prev_value_rows: int = 0   # amount 疑似复用前值的行数（WARN，不丢弃）
+    amount_prev_value_codes: list[str] = field(default_factory=list)
     started: float = field(default_factory=time.time)
     per_stock: list[dict] = field(default_factory=list)
 
@@ -411,6 +444,13 @@ def run_backfill(
             try:
                 raw, events = fetch_one(code)
                 df = build_rows(code, raw, events)
+                suspects = amount_prev_value_suspects(df)
+                if len(suspects):
+                    stats.amount_prev_value_rows += len(suspects)
+                    stats.amount_prev_value_codes.append(code)
+                    log.warning("amount 疑似复用前值 %s: %d 行（如 %s）",
+                                code, len(suspects),
+                                suspects["trade_date"].head(3).tolist())
                 written = lander.write(df, "stock_daily") if len(df) else None
                 n = written.rows_written if written else 0
                 elapsed = time.time() - t0
@@ -618,8 +658,10 @@ def db_stats(db: str | Path = DEFAULT_DB) -> dict:
         dup = con.execute(
             "SELECT COUNT(*) FROM (SELECT code,trade_date FROM stock_daily "
             "GROUP BY code,trade_date HAVING COUNT(*)>1)").fetchone()[0]
+        amount_prev = count_amount_prev_value(con)
         return {"rows": rows, "codes": ncode, "date_min": lo, "date_max": hi,
-                "as_of_missing": as_of_null, "pk_duplicates": dup}
+                "as_of_missing": as_of_null, "pk_duplicates": dup,
+                "amount_prev_value_rows": amount_prev}
     finally:
         con.close()
 
@@ -756,6 +798,8 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "total": stats.total, "done": stats.done, "skipped": stats.skipped,
         "failed": stats.failed, "rows": stats.rows,
+        "amount_prev_value_rows": stats.amount_prev_value_rows,
+        "amount_prev_value_codes": stats.amount_prev_value_codes,
         "elapsed_s": round(time.time() - stats.started, 1),
         "stats": db_stats(args.db),
         "cross_check": cross_check(args.db),
