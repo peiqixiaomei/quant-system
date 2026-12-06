@@ -257,6 +257,44 @@ def test_limits_section_warns_when_st_history_is_incomplete():
     assert "沪市主板 2 只" in limits
 
 
+def test_limits_section_full_coverage_drops_backfill_rerun_wording():
+    limits = _render_limits_section(
+        {
+            "boards": {
+                "SH main": 1743,
+                "SZ main": 1536,
+                "ChiNext": 1428,
+                "STAR": 620,
+            },
+            "pool_boards": {
+                "SH main": 1737,
+                "SZ main": 1529,
+                "ChiNext": 1421,
+                "STAR": 616,
+            },
+            "pool_codes": 5303,
+        }
+    )
+    assert "数据补齐后必须重跑" not in limits
+    assert "回填仍在进行" not in limits
+    assert "样本期 2020-09 至 2026-12、test 窗口仍短" in limits
+    assert "样本期延长后需重跑" in limits
+
+
+def test_limits_section_partial_coverage_keeps_backfill_wording():
+    limits = _render_limits_section({"pool_codes": 579})
+    assert "回填仍在进行" in limits
+    assert "数据补齐后必须重跑" in limits
+
+
+def test_partial_banner_uses_shared_market_size_constant():
+    from research.report import FULL_MARKET_CODES
+
+    banner = "\n".join(_coverage_banner({"sample": _sample(768, 0, 579, 187)}))
+    assert f"全市场约 {FULL_MARKET_CODES:,} 只" in banner
+    assert "全市场约 5,300 只" in banner
+
+
 def test_st_section_coverage_comes_from_snapshot_counts():
     import research.report as report
 
