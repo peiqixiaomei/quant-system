@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
-from data.migrate.verify import BUCKETS, PK  # 复用同一套区间定义
+from data.migrate.verify import BUCKETS, PK  # noqa: E402 — 须在 sys.path 注入后才能导入
 
 TABLES = ["stock_daily", "limit_up_pool", "fund_flow", "sector_daily", "lhb_seat"]
 MASTER_TABLES = ["stock_meta", "stock_industry"]
