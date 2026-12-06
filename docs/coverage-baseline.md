@@ -202,8 +202,8 @@ python -m pytest tests --cov --cov-report=term-missing
 - F541 / E741 / E402 / F841 数量与基线一致（2 / 1 / 1 / 1）；其中 E741 实测在
   `data/ingest/sources.py:130`（基线表写的是 :129，行号有 1 行偏差）。
 
-合计 **116 处**，分布在 **51** 个文件（alerts 6、backend 3、data 18、deploy 1、engine 5、
-research 4、signals 3、tests 11；含基线表未列的 `tests/`、`research/`、`deploy/` 目录）。
+合计 **116 处**，分布在 **51** 个文件（alerts 6、backend 3、data 19、deploy 1、engine 5、
+research 4、signals 3、tests 10；含基线表未列的 `tests/`、`research/`、`deploy/` 目录）。
 口径：`git show 7fd0283^` 的工作树，`ruff check --select E501,F401,F541,E731,E741,E402,F841`
 并清空 `lint.ignore` / `lint.per-file-ignores`，保留仓库的 `extend-exclude`。
 
