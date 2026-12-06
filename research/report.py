@@ -118,7 +118,7 @@ def _coverage_banner(results: dict[str, Any]) -> list[str]:
         f"> 本报告基于 {total} 只股票的**部分回填**快照，合格池 {pool} 只"
         f"（主板 {pool_main} 只、创业板/科创板 "
         f"{pool_growth} 只）。"
-        f"全市场约 5,300 只，回填按代码字典序推进，"
+        f"全市场约 {FULL_MARKET_CODES:,} 只，回填按代码字典序推进，"
         f"当前主板 {main} 只、创业板/科创板仅 {growth} 只，"
         f"因此**{growth_note}**。",
         *warnings("，回填完成后必须用同一代码重跑。"),
@@ -522,6 +522,25 @@ def _board_coverage_bullet(results: dict[str, Any]) -> str:
     return f"{head}{st_clause}。{tail}"
 
 
+def _sample_limitation_bullet(results: dict[str, Any]) -> str:
+    """Section-5 short-window bullet; the rerun trigger depends on coverage."""
+    snap = results["snapshot"]
+    sample = results["sample"]
+    boards = sample["boards"]
+    total = sum(boards.values())
+    growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
+    period = f"样本期 {snap['start'][:7]} 至 {snap['end'][:7]}"
+    if _is_full_coverage(total, growth) and growth:
+        return (
+            f"- 当前合格池 {sample['pool_codes']} 只，{period}、test 窗口仍短；"
+            "IC 的统计显著性不足，以上结论不具统计意义，样本期延长后需重跑。"
+        )
+    return (
+        f"- 当前合格池只有 {sample['pool_codes']} 只、回填仍在进行，横截面窄、时间短；"
+        "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。"
+    )
+
+
 def render_report(results: dict[str, Any]) -> str:
     snap = results["snapshot"]
     split = results["split"]
@@ -638,9 +657,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"（{sample['ended_early']} 只在快照结束前中断，其中 "
             f"{sample['ended_last_st']['st']} 只最后观测为 ST，"
             "与退市/长期停牌一致），但名单层面的偏差依然存在。",
-            f"- 当前合格池 {sample['pool_codes']} 只、样本期 "
-            f"{snap['start'][:7]} 至 {snap['end'][:7]}，test 窗口仍短；"
-            "IC 的统计显著性不足，以上结论不具统计意义，数据补齐后必须重跑。",
+            _sample_limitation_bullet(results),
             "- 未考虑涨跌停不可成交、停牌与冲击成本；交易成本只做了按换手线性计费的"
             "敏感性表（5/10/20/30bp 单边），未建模冲击成本、借券费用与滑点，"
             "毛收益仍是理论值。",
