@@ -39,6 +39,40 @@ def _boards(counts: dict[str, int]) -> str:
     )
 
 
+# 全市场股票数约 5,300 只。回填按代码字典序推进，若存在板块性漏采，
+# 快照总数会明显低于全市场规模，因此用「快照总数 >= 全市场 80%（约 4,240
+# 只）」作为全量覆盖的第一判据：剩余缺口来自不合格/无数据的个股，而不是
+# 还没回填到的板块。
+FULL_MARKET_CODES = 5300
+FULL_COVERAGE_MIN_TOTAL = int(FULL_MARKET_CODES * 0.8)
+# 创业板 + 科创板合计约 1,900 只。再要求成长板只数达到该量级的 60%（约
+# 1,140 只），避免「总数够大但成长板仍缺席」被误判为全量——这正是本 banner
+# 要防的失败模式。
+GROWTH_BOARD_UNIVERSE = 1900
+FULL_COVERAGE_MIN_GROWTH = int(GROWTH_BOARD_UNIVERSE * 0.6)
+
+
+def _is_full_coverage(total: int, growth: int) -> bool:
+    """Whether the snapshot reaches full-market scale with growth boards present.
+
+    判据只依赖 ``sample["boards"]`` 已有的板块计数，不引入新的数据源。
+    """
+    return total >= FULL_COVERAGE_MIN_TOTAL and growth >= FULL_COVERAGE_MIN_GROWTH
+
+
+def _board_breakdown(counts: dict[str, int]) -> str:
+    names = (
+        ("SH main", "沪市主板"),
+        ("SZ main", "深市主板"),
+        ("ChiNext", "创业板"),
+        ("STAR", "科创板"),
+        ("other", "其他"),
+    )
+    return "、".join(
+        f"{label} {counts[key]} 只" for key, label in names if counts.get(key)
+    )
+
+
 def _coverage_banner(results: dict[str, Any]) -> list[str]:
     """Top-of-report warning: what the snapshot does and does not cover."""
     sample = results["sample"]
@@ -50,6 +84,28 @@ def _coverage_banner(results: dict[str, Any]) -> list[str]:
     growth = boards.get("ChiNext", 0) + boards.get("STAR", 0)
     pool_main = pool_boards.get("SZ main", 0) + pool_boards.get("SH main", 0)
     pool_growth = pool - pool_main
+
+    def warnings(tail: str) -> list[str]:
+        return [
+            ">",
+            "> 股票池取自**当前在市名单**，已退市股票不在池内，存在幸存者偏差；"
+            f"`is_st` 有 {sample['all_null_st_codes']} 只全为 NULL 被剔除。"
+            "**以下任何 IC、多空收益都不能当作已验证的因子结论**"
+            f"{tail}",
+        ]
+
+    if _is_full_coverage(total, growth):
+        return [
+            "> **样本覆盖声明（先读这条）**",
+            ">",
+            f"> 本报告基于 {total} 只股票的**全量**快照，合格池 {pool} 只"
+            f"（{_board_breakdown(pool_boards)}）。"
+            f"全市场约 {FULL_MARKET_CODES:,} 只，快照总数已达全市场规模，"
+            f"成长板块（创业板 {boards.get('ChiNext', 0)} 只、"
+            f"科创板 {boards.get('STAR', 0)} 只）无系统性缺失。",
+            *warnings("。"),
+            "",
+        ]
     if growth == 0 and pool_growth == 0:
         growth_note = "创业板/科创板完全缺席"
     elif growth <= 5 or pool_growth <= 5:
@@ -65,11 +121,7 @@ def _coverage_banner(results: dict[str, Any]) -> list[str]:
         f"全市场约 5,300 只，回填按代码字典序推进，"
         f"当前主板 {main} 只、创业板/科创板仅 {growth} 只，"
         f"因此**{growth_note}**。",
-        ">",
-        "> 股票池取自**当前在市名单**，已退市股票不在池内，存在幸存者偏差；"
-        f"`is_st` 有 {sample['all_null_st_codes']} 只全为 NULL 被剔除。"
-        "**以下任何 IC、多空收益都不能当作已验证的因子结论**，"
-        "回填完成后必须用同一代码重跑。",
+        *warnings("，回填完成后必须用同一代码重跑。"),
         "",
     ]
 

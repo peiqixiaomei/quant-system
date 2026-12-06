@@ -102,10 +102,54 @@ def test_coverage_banner_flags_growth_board_absence():
 
 def test_coverage_banner_softens_wording_when_growth_board_is_covered():
     banner = "\n".join(
-        _coverage_banner({"sample": _sample(3000, 1500, 4000, 10, pool_growth=1500)})
+        _coverage_banner({"sample": _sample(1500, 500, 1800, 10, pool_growth=500)})
     )
+    assert "部分回填" in banner
+    assert "回填完成后必须用同一代码重跑" in banner
     assert "成长板块覆盖仍然有限" in banner
     assert "完全缺席" not in banner
+
+
+def test_coverage_banner_stays_partial_when_total_is_below_market_scale():
+    # 成长板只数看着够，但总数远低于全市场规模 → 仍是部分回填。
+    banner = "\n".join(
+        _coverage_banner({"sample": _sample(2500, 1500, 3000, 10, pool_growth=1500)})
+    )
+    assert "部分回填" in banner
+    assert "全量" not in banner
+    assert "回填完成后必须用同一代码重跑" in banner
+
+
+def test_coverage_banner_reports_full_coverage_at_market_scale():
+    sample = {
+        "boards": {
+            "SH main": 1743,
+            "SZ main": 1536,
+            "ChiNext": 952,
+            "STAR": 620,
+            "other": 476,
+        },
+        "pool_codes": 5303,
+        "pool_boards": {
+            "SH main": 1737,
+            "SZ main": 1529,
+            "ChiNext": 952,
+            "STAR": 616,
+            "other": 469,
+        },
+        "all_null_st_codes": 0,
+    }
+    banner = "\n".join(_coverage_banner({"sample": sample}))
+    assert "5327 只股票的**全量**快照" in banner
+    assert "合格池 5303 只" in banner
+    assert "创业板 952 只" in banner
+    assert "科创板 616 只" in banner
+    assert "部分回填" not in banner
+    assert "回填完成后必须用同一代码重跑" not in banner
+    assert "覆盖仍然有限" not in banner
+    assert "幸存者偏差" in banner
+    assert "0 只全为 NULL 被剔除" in banner
+    assert "不能当作已验证" in banner
 
 
 def _render_sample_section(monkeypatch, sample_overrides: dict) -> str:
