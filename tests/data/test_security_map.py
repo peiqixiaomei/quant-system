@@ -125,13 +125,16 @@ def test_vectorised_helpers_agree_with_scalar():
     codes = [OLD, NEW, NEW, OLD, "600000.SH"]
     dates = ["2025-02-14", "2025-02-14", SWITCH, SWITCH, SWITCH]
     mask = valid_row_mask(codes, dates)
-    assert mask.tolist() == [is_valid_row(c, d) for c, d in zip(codes, dates)]
-    assert mask.tolist() == [True, False, True, False, True]
+    assert mask == [is_valid_row(c, d) for c, d in zip(codes, dates)]
+    assert mask == [True, False, True, False, True]
     mapped, keep = remap_rows(codes, dates)
-    assert mapped.tolist() == [NEW, NEW, NEW, NEW, "600000.SH"]
-    assert keep.tolist() == mask.tolist()
-    assert canonical_symbols(codes).tolist() == [NEW, NEW, NEW, NEW, "600000.SH"]
-    assert np.asarray(mapped).dtype == object
+    assert mapped == [NEW, NEW, NEW, NEW, "600000.SH"]
+    assert keep == mask
+    assert canonical_symbols(codes) == [NEW, NEW, NEW, NEW, "600000.SH"]
+    # 纯 Python 返回类型：读取层不依赖 numpy
+    assert isinstance(mapped, list) and all(isinstance(c, str) for c in mapped)
+    assert isinstance(keep, list) and all(isinstance(b, bool) for b in keep)
+    assert isinstance(rescale_factors(codes, dates), list)
 
 
 # --------------------------------------------------------------- 下游不双计
@@ -186,7 +189,7 @@ def test_rescale_factor_only_old_segment_before_switch():
     assert rescale_factor(NEW, SWITCH) == 1.0
     assert rescale_factor("600000.SH", "2020-09-30") == 1.0
     assert rescale_factors([OLD, OLD, NEW, "600000.SH"],
-                           ["2025-02-14", SWITCH, SWITCH, SWITCH]).tolist() == [
+                           ["2025-02-14", SWITCH, SWITCH, SWITCH]) == [
         K, 1.0, 1.0, 1.0,
     ]
 

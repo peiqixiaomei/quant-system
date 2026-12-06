@@ -376,9 +376,9 @@ def load_returns(path: str | Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     raw_dates = frame["trade_date"].tolist()
     codes, keep = remap_rows(raw_codes, raw_dates)
     frame["code"] = codes
-    frame = frame.loc[keep].copy()
-    scale = rescale_factors(raw_codes, raw_dates)[keep]
-    if (scale != 1.0).any():
+    frame = frame.loc[pd.Series(keep, index=frame.index)].copy()
+    scale = [k for k, ok in zip(rescale_factors(raw_codes, raw_dates), keep) if ok]
+    if any(k != 1.0 for k in scale):
         for col in PRICE_FIELDS:
             if col in frame.columns:
                 frame[col] = frame[col] * scale

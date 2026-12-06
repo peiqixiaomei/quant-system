@@ -28,9 +28,12 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
-import numpy as np
+# 本模块是读取层公共底层，**不依赖 numpy/pandas**：``backend/app/db.py`` 直接
+# import 它，后端按 ``backend/requirements.txt`` 部署（无 numpy）也必须能起来。
+# 向量化函数一律返回纯 Python ``list``，调用方（research/engine 已有 pandas/numpy）
+# 自行包装。
 
 # 显式常量表：只记录已核实的换代码，新增需附源端证据（公告 / query_stock_basic）。
 SECURITY_CODE_CHANGES: tuple[dict[str, str], ...] = (
@@ -122,38 +125,23 @@ def rescale_factor(code: str, trade_date: str) -> float:
     return SPLICE_SCALE[c] if str(trade_date)[:10] < _SWITCH_BY_OLD[c] else 1.0
 
 
-def rescale_factors(codes: Sequence[str], trade_dates: Sequence[str]) -> np.ndarray:
-    """向量化 :func:`rescale_factor`，返回等长 float64 数组。"""
-    c = np.asarray(codes, dtype=object)
-    d = np.asarray([str(x)[:10] for x in trade_dates], dtype=object)
-    out = np.ones(c.shape, dtype=np.float64)
-    for old, k in SPLICE_SCALE.items():
-        out[(c == old) & (d < _SWITCH_BY_OLD[old])] = k
-    return out
+def rescale_factors(codes: Sequence[str], trade_dates: Sequence[str]) -> list[float]:
+    """向量化 :func:`rescale_factor`，返回等长 ``list[float]``。"""
+    return [rescale_factor(c, d) for c, d in zip(codes, trade_dates)]
 
 
-def canonical_symbols(codes: Sequence[str]) -> np.ndarray:
-    """向量化 :func:`canonical_symbol`，返回等长 object 数组。"""
-    out = np.asarray(codes, dtype=object).copy()
-    for old, new in _TO_NEW.items():
-        out[out == old] = new
-    return out
+def canonical_symbols(codes: Sequence[str]) -> list[str]:
+    """向量化 :func:`canonical_symbol`，返回等长 ``list[str]``。"""
+    return [canonical_symbol(c) for c in codes]
 
 
-def valid_row_mask(codes: Sequence[str], trade_dates: Sequence[str]) -> np.ndarray:
-    """向量化 :func:`is_valid_row`，返回等长 bool 数组。"""
-    c = np.asarray(codes, dtype=object)
-    d = np.asarray([str(x)[:10] for x in trade_dates], dtype=object)
-    ok = np.ones(c.shape, dtype=bool)
-    for old, new in _TO_NEW.items():
-        switch = _SWITCH_BY_OLD[old]
-        ok &= ~((c == new) & (d < switch))
-        ok &= ~((c == old) & (d >= switch))
-    return ok
+def valid_row_mask(codes: Sequence[str], trade_dates: Sequence[str]) -> list[bool]:
+    """向量化 :func:`is_valid_row`，返回等长 ``list[bool]``。"""
+    return [is_valid_row(c, d) for c, d in zip(codes, trade_dates)]
 
 
 def remap_rows(
     codes: Sequence[str], trade_dates: Sequence[str]
-) -> tuple[np.ndarray, np.ndarray]:
-    """一次返回 ``(映射后的 code 数组, 保留掩码)``；调用方按掩码取行。"""
+) -> tuple[list[str], list[bool]]:
+    """一次返回 ``(映射后的 code 列表, 保留掩码列表)``；调用方按掩码取行。"""
     return canonical_symbols(codes), valid_row_mask(codes, trade_dates)
