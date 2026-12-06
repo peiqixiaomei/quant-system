@@ -29,6 +29,8 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from data.security_map import PRICE_FIELDS, alias_codes, remap_rows, rescale_factors
+
 FIELDS = (
     "open",
     "high",
@@ -226,6 +228,19 @@ def _coerce_frame(frame: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"stock_daily frame missing columns: {sorted(missing)}")
     out = frame.copy()
+    # item 74 方案③：换代码的下游映射去重。300114.SZ -> 302132.SZ，切换日之前
+    # 302132 的镜像行丢弃、切换日之后 300114 的行丢弃，合成一条连续序列。
+    raw_codes = out["code"].tolist()
+    raw_dates = out["trade_date"].tolist()
+    codes, keep = remap_rows(raw_codes, raw_dates)
+    out["code"] = codes
+    out = out.loc[keep]
+    # 拼接必须复权对齐：旧段价格与 adj_factor 同乘 k，否则切换日凭空跳空。
+    scale = rescale_factors(raw_codes, raw_dates)[keep]
+    if (scale != 1.0).any():
+        for col in (*PRICE_FIELDS, "adj_factor"):
+            if col in out.columns:
+                out[col] = pd.to_numeric(out[col], errors="coerce") * scale
     out["trade_date"] = pd.to_datetime(out["trade_date"])
     for col in FIELDS:
         if col not in out.columns:
@@ -291,7 +306,8 @@ class MarketData:
             clauses.append("date(trade_date) <= ?")
             params.append(pd.Timestamp(as_of).strftime("%Y-%m-%d"))
         if codes is not None:
-            code_list = list(codes)
+            # 请求新代码时一并取旧代码的行，映射后才能拼出切换日之前的完整历史。
+            code_list = sorted({c for code in codes for c in alias_codes(code)})
             clauses.append(f"code IN ({', '.join('?' for _ in code_list)})")
             params.extend(code_list)
         if clauses:
