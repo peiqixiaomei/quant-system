@@ -8,7 +8,10 @@
 from __future__ import annotations
 
 from signals.base import Signal, SignalError
+from signals.bottom_six import BottomSix
 from signals.longtou_shouyin import LongtouShouyin
+from signals.rotation_five import RotationFive
+from signals.xunlong import Xunlong
 from signals.yiyang_chuansixian import YiyangChuansixian
 
 _REGISTRY: dict[str, Signal] = {}
@@ -41,4 +44,7 @@ def describe_all() -> list[dict]:
 
 # 内置信号
 register(LongtouShouyin())
+register(BottomSix())
 register(YiyangChuansixian())
+register(Xunlong())
+register(RotationFive())

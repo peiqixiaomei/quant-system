@@ -21,7 +21,7 @@ from data.security_map import (
     valid_row_sql,
 )
 from signals.auxdata import Aux, load_aux
-from signals.base import Bar, DataUnavailable, LimitUpRow, guard_as_of
+from signals.base import AsOfViolation, Bar, DataUnavailable, LimitUpRow, guard_as_of
 
 # 只读连接不建表、不写库；URI mode=ro 防止误写。
 _READ_ONLY_URI = "file:{path}?mode=ro"
@@ -258,6 +258,32 @@ class MarketView:
                 (start, end),
             )
         }
+
+    # ------------------------------------------------------------ 资金流
+    def fund_flow_window(self, start: str, end: str | None = None) -> dict[str, dict[str, float]]:
+        """区间内个股主力净流入 ``{code: {trade_date: main_net_inflow}}``。
+
+        供 ``rotation_five`` 计算板块资金承接；只读、``trade_date <= as_of``，
+        表不存在或字段缺失时返回空 dict（信号侧按「资金不可用」降级）。
+        """
+        end = end or self.as_of
+        if end > self.as_of:
+            raise ValueError(f"end={end} 越过 as_of={self.as_of}")
+        if not has_table(self.conn, "fund_flow"):
+            return {}
+        out: dict[str, dict[str, float]] = {}
+        for r in self.conn.execute(
+            "SELECT code, trade_date, main_net_inflow FROM fund_flow "
+            "WHERE trade_date BETWEEN ? AND ? AND main_net_inflow IS NOT NULL",
+            (start, end),
+        ):
+            if r["trade_date"] > self.as_of:
+                raise AsOfViolation(
+                    f"fund_flow 含未来数据 {r['trade_date']} > as_of {self.as_of}"
+                )
+            code = canonical_symbol(r["code"])
+            out.setdefault(code, {})[str(r["trade_date"])] = float(r["main_net_inflow"])
+        return out
 
     # ------------------------------------------------------------ 其它
     def is_st(self, code: str, date: str | None = None) -> bool | None:
