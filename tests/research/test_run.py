@@ -6,7 +6,16 @@ import numpy as np
 import pandas as pd
 
 from research.report import _coverage_banner
-from research.run import _conclusion, _raw_distinct
+from research.run import _board, _conclusion, _raw_distinct
+
+
+def test_board_counts_all_chinext_prefixes():
+    assert _board("300001.SZ") == "ChiNext"
+    assert _board("301000.SZ") == "ChiNext"
+    assert _board("302132.SZ") == "ChiNext"
+    assert _board("688001.SH") == "STAR"
+    assert _board("600000.SH") == "SH main"
+    assert _board("000001.SZ") == "SZ main"
 
 
 def _result(mono: float, g4: float, g5: float, icir: float = 0.4) -> dict:
@@ -234,6 +243,31 @@ def test_sample_section_drops_st_line_when_nothing_was_excluded():
     assert "板块构成 " not in section
     limits = _render_limits_section({})
     assert "行 NULL" not in limits
+    # 全库无 NULL 时不得再写「非深市主板 is_st 全空」的错误前提。
+    assert "非深市主板" not in limits
+    assert "`is_st` 全库无 NULL" in limits
+
+
+def test_limits_section_warns_when_st_history_is_incomplete():
+    limits = _render_limits_section(
+        {"st_null_rows": 500, "all_null_st_codes": 2, "all_null_st_boards": {"SH main": 2}}
+    )
+    assert "非深市主板" not in limits
+    assert "`is_st` 有 2 只全空" in limits
+    assert "沪市主板 2 只" in limits
+
+
+def test_st_section_coverage_comes_from_snapshot_counts():
+    import research.report as report
+
+    results = _report_inputs()
+    results["sample"]["st_ever_codes"] = 578
+    results["snapshot"]["codes"] = 5327
+    text = report.render_report(results)
+    start = text.index("## 8. ST 事件研究")
+    section = text[start:]
+    assert "5327 只中 578 只曾为 ST" in section
+    assert "约 584" not in section
 
 
 def test_sample_section_keeps_st_line_when_something_was_excluded():
