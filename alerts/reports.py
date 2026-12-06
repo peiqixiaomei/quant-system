@@ -71,6 +71,23 @@ def load_pool_rows(db_path: str | Path, trade_date: str) -> list[dict[str, Any]]
         conn.close()
 
 
+def load_market_pool_size(db_path: str | Path) -> int | None:
+    """库内股票池大小（``stock_meta`` 行数）；库/表缺失时返回 None。
+
+    只读计数，用于判断当日 bars 是否已覆盖全市场（回填是否完成）。
+    """
+    conn = _read_only(db_path)
+    if conn is None:
+        return None
+    try:
+        if not _has_table(conn, "stock_meta"):
+            return None
+        row = conn.execute("SELECT COUNT(*) FROM stock_meta").fetchone()
+        return int(row[0]) if row else None
+    finally:
+        conn.close()
+
+
 def load_alert_day(alerts_db: str | Path, trade_date: str) -> DayResult | None:
     """读预警库当日结果；库/表缺失或当日无行时返回 None（调用方改走 run_day）。"""
     conn = _read_only(alerts_db)
@@ -218,6 +235,7 @@ def build_and_store(
     )
     day = load_alert_day(alerts_path, trade_date)
     signals = load_signal_runs(db_path, trade_date) if include_signals else None
+    market_pool_size = load_market_pool_size(db_path)
 
     if report_type == "daily_review":
         content = build_report(
@@ -227,6 +245,7 @@ def build_and_store(
             day_result=day,
             signal_runs=signals,
             pool_rows=load_pool_rows(db_path, trade_date),
+            market_pool_size=market_pool_size,
         )
     else:
         table = None
@@ -243,6 +262,7 @@ def build_and_store(
             day_result=day,
             replay_table=table,
             replay_window=window,
+            market_pool_size=market_pool_size,
         )
     markdown = render_markdown(content)
     return store_report(

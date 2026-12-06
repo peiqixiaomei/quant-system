@@ -195,3 +195,44 @@ def test_render_markdown_states_lookahead_and_sample(main_db):
     assert "stock_meta" in md and "stock_industry" in md
     assert "degraded" in md
     assert "历史版本（T7" in md
+
+
+def test_coverage_judge_thresholds():
+    """统一判据：覆盖率 >= 0.99 才算全量；池大小未知/为 0 时按未完成处理。"""
+    assert report.is_full_coverage(5327, report.FULL_MARKET_CODES) is True
+    assert report.is_full_coverage(5300, report.FULL_MARKET_CODES) is True
+    assert report.is_full_coverage(5273, report.FULL_MARKET_CODES) is False
+    assert report.is_full_coverage(0, report.FULL_MARKET_CODES) is False
+    assert report.is_full_coverage(5327, None) is False
+    assert report.coverage_ratio(5327, report.FULL_MARKET_CODES) == pytest.approx(1.0)
+
+
+def test_sample_note_warns_when_pool_partial(main_db):
+    """部分覆盖（本夹具只有 3 只）必须保留「仍在回填 / 必须重跑」警示。"""
+    payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    assert report.is_full_coverage(payload["data_version"]["codes"],
+                                   report.FULL_MARKET_CODES) is False
+    md = report.render_markdown(payload)
+    assert "样本说明：股票池仍在回填" in md
+    assert "仍在回填" in md
+    assert "必须按同一口径重跑" in md
+    assert "样本说明：全量数据" not in md
+
+
+def test_sample_note_reports_full_coverage(main_db):
+    """全量覆盖：标题改「全量数据」，正文给实测只数与日期范围，去掉回填警示。"""
+    payload = report.run_suite(main_db, start=DATES[0], end=DATES[-1])
+    dv = payload["data_version"]
+    payload["data_version"] = {
+        **dv,
+        "codes": report.FULL_MARKET_CODES,
+        "rows": 7_253_554,
+    }
+    md = report.render_markdown(payload)
+    assert "样本说明：全量数据" in md
+    assert f"{report.FULL_MARKET_CODES} 只" in md
+    assert f"`{dv['first_date']} ~ {dv['last_date']}`" in md
+    assert "仍在回填" not in md
+    assert "远小于全市场" not in md
+    assert "必须按同一口径重跑" not in md
+    assert "（仍在回填）" not in md

@@ -29,6 +29,7 @@ from alerts.context import (
     touched_up,
 )
 from alerts.engine import DayResult, run_day
+from engine.report import coverage_ratio, is_full_coverage
 
 SCHEMA_VERSION = "1.0"
 REPORT_TYPES = ("daily_review", "research")
@@ -249,6 +250,7 @@ def _risk_notes(
     alerts: dict[str, Any],
     bars: Sequence[Bar],
     market_mean: float | None,
+    market_pool_size: int | None = None,
 ) -> list[str]:
     notes: list[str] = []
     price = ladder["price_check"]
@@ -274,10 +276,16 @@ def _risk_notes(
         )
     if market_mean is not None:
         notes.append(f"全市场等权平均涨跌幅 {market_mean:+.2f}%。")
-    notes.append(
-        f"样本覆盖：当日 {len(bars)} 只（pct_chg 非空 {breadth['sample']} 只），"
-        "stock_daily 仍在回填，横截面统计有偏，结论在数据补齐后需重跑。"
-    )
+    if is_full_coverage(len(bars), market_pool_size):
+        notes.append(
+            f"样本覆盖：当日 {len(bars)} 只（全市场 {market_pool_size} 只，"
+            f"pct_chg 非空 {breadth['sample']} 只），横截面统计基于全市场股票池。"
+        )
+    else:
+        notes.append(
+            f"样本覆盖：当日 {len(bars)} 只（pct_chg 非空 {breadth['sample']} 只），"
+            "stock_daily 仍在回填，横截面统计有偏，结论在数据补齐后需重跑。"
+        )
     notes.append("报告为研究参考，不可执行；未回测，不构成投资建议。")
     return notes
 
@@ -289,8 +297,13 @@ def build_daily_review(
     day_result: DayResult | None = None,
     signal_runs: Sequence[dict[str, Any]] | None = None,
     pool_rows: Sequence[dict[str, Any]] | None = None,
+    market_pool_size: int | None = None,
 ) -> dict[str, Any]:
-    """收盘复盘报告。``pool_rows`` 为当日 limit_up_pool 行（由调用方按 as-of 读取）。"""
+    """收盘复盘报告。``pool_rows`` 为当日 limit_up_pool 行（由调用方按 as-of 读取）。
+
+    ``market_pool_size`` 为库内股票池大小（``stock_meta`` 行数）；与当日 bars 数
+    比较判断回填是否完成，未提供时按「仍在回填」输出警示。
+    """
     ctx = MarketContext(dataset, trade_date)
     bars = ctx.bars(trade_date) if ctx.is_trading_day(trade_date) else []
     if not bars:
@@ -330,7 +343,12 @@ def build_daily_review(
             "alerts": alerts,
             "signals": _signals_section(signal_runs),
             "risk_notes": _risk_notes(
-                breadth, ladder, alerts, bars, ctx.market_mean_pct(trade_date)
+                breadth,
+                ladder,
+                alerts,
+                bars,
+                ctx.market_mean_pct(trade_date),
+                market_pool_size,
             ),
         }
     )
@@ -377,6 +395,7 @@ def build_research(
     day_result: DayResult | None = None,
     replay_table: Sequence[dict[str, Any]] | None = None,
     replay_window: dict[str, Any] | None = None,
+    market_pool_size: int | None = None,
 ) -> dict[str, Any]:
     """研究报告：当日触发规则的归因 + 历史回放超额/聚类 t。"""
     ctx = MarketContext(dataset, trade_date)
@@ -429,6 +448,15 @@ def build_research(
     triggered = set(by_rule)
     untriggered = sorted(rid for rid in all_rules() if rid not in triggered)
     content = _base("research", trade_date, True, None)
+    n_bars = len(ctx.bars(trade_date))
+    if is_full_coverage(n_bars, market_pool_size):
+        coverage_note = (
+            f"样本覆盖 {n_bars} 只（全市场 {market_pool_size} 只，"
+            f"{coverage_ratio(n_bars, market_pool_size) * 100:.1f}%），"
+            "回放窗口基于全市场股票池。"
+        )
+    else:
+        coverage_note = "stock_daily 仍在回填，回放窗口样本不足全市场，结论在数据补齐后需重跑。"
     content.update(
         {
             "t_method": T_METHOD,
@@ -438,7 +466,7 @@ def build_research(
             "untriggered_rules": untriggered,
             "risk_notes": [
                 "回放统计基于历史样本，未考虑交易成本、涨跌停无法成交与停牌，绝对收益不可直接当策略收益。",
-                "stock_daily 仍在回填，回放窗口样本不足全市场，结论在数据补齐后需重跑。",
+                coverage_note,
                 "报告为研究参考，不可执行；未回测，不构成投资建议。",
             ],
         }

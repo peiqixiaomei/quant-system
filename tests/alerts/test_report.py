@@ -143,6 +143,87 @@ def test_markdown_is_deterministic_and_timestamp_free(dataset, dates):
     assert DISCLAIMER in md1
 
 
+# ---------------------------------------------------------------- 回填文案两态
+def test_daily_review_partial_coverage_keeps_backfill_warning(dataset, dates):
+    """部分覆盖：保留「仍在回填 / 需重跑」警示。"""
+    def fill(b):
+        b.flat(BASE, dates, price=10.0)
+        b.bar("600001.SH", TRADE_DATE, close=11.0, pre_close=10.0)
+
+    ds, _, _ = dataset(fill)
+    rep = build_daily_review(
+        ds, TRADE_DATE, day_result=_day(), pool_rows=[], market_pool_size=5327
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "仍在回填" in notes
+    assert "需重跑" in notes
+    assert "全市场 5327 只" not in notes
+    md = render_markdown(rep)
+    assert "仍在回填" in md
+    assert "需重跑" in md
+
+
+def test_daily_review_full_coverage_drops_backfill_warning(dataset, dates):
+    """全量覆盖：当日 bars 数 = 库内池大小，改写成「样本覆盖 N 只（全市场 M 只）」。"""
+    def fill(b):
+        b.flat(BASE, dates, price=10.0)
+        b.bar("600001.SH", TRADE_DATE, close=11.0, pre_close=10.0)
+
+    ds, _, _ = dataset(fill)
+    rep = build_daily_review(
+        ds, TRADE_DATE, day_result=_day(), pool_rows=[], market_pool_size=2
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "样本覆盖：当日 2 只（全市场 2 只" in notes
+    assert "仍在回填" not in notes
+    assert "需重跑" not in notes
+    md = render_markdown(rep)
+    assert "仍在回填" not in md
+    assert "需重跑" not in md
+
+
+def test_research_partial_coverage_keeps_backfill_warning(dataset):
+    ds, _, _ = dataset()
+    rep = build_research(
+        ds, TRADE_DATE, day_result=_day([_alert()]), market_pool_size=5327
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "仍在回填" in notes
+    assert "需重跑" in notes
+
+
+def test_research_full_coverage_drops_backfill_warning(dataset):
+    ds, _, _ = dataset()
+    rep = build_research(
+        ds, TRADE_DATE, day_result=_day([_alert()]), market_pool_size=1
+    )
+    notes = " ".join(rep["risk_notes"])
+    assert "样本覆盖 1 只（全市场 1 只" in notes
+    assert "仍在回填" not in notes
+    assert "需重跑" not in notes
+
+
+def test_load_market_pool_size_reads_stock_meta(make_db, tmp_path):
+    from alerts.reports import load_market_pool_size
+
+    def fill(b):
+        b.flat(BASE, ["2025-01-06", "2025-01-07"], price=10.0)
+
+    path = make_db(fill)
+    assert load_market_pool_size(path) is None  # 无 stock_meta 表
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE stock_meta (code TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO stock_meta VALUES (?)",
+            [("600000.SH",), ("600001.SH",), ("600002.SZ",)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert load_market_pool_size(path) == 3
+
+
 # ---------------------------------------------------------------- 空数据日
 def test_empty_day_does_not_crash_and_says_no_data(dataset):
     ds, _, _ = dataset()
