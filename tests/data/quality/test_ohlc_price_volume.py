@@ -106,26 +106,28 @@ def test_price_volume_skips_missing_adj(con):
     assert res.metrics["rows_skipped_no_adj"] == 1
 
 
-def _new_listing_rows(n: int, bad_at: int):
+def _new_listing_rows(n: int, bad_at: int, code="301487.SZ"):
     """构造上市首 n 个交易日；第 bad_at 天均价偏离不复权收盘 >50%（模拟新股首日）。"""
     rows = []
     for i in range(1, n + 1):
         d = f"2026-01-{i:02d}"
-        if i == bad_at:
-            rows.append(stock_row(code="301487.SZ", trade_date=d, close=10.0,
-                                  low=9.0, high=12.0, volume=10_000,
-                                  amount=10_000_000.0, adj_factor=1.0))
-        else:
-            rows.append(stock_row(code="301487.SZ", trade_date=d, close=10.0,
-                                  low=9.0, high=12.0, volume=1_000_000,
-                                  amount=10_000_000.0, adj_factor=1.0))
+        vol = 10_000 if i == bad_at else 1_000_000
+        rows.append(stock_row(code=code, trade_date=d, close=10.0,
+                              low=9.0, high=12.0, volume=vol,
+                              amount=10_000_000.0, adj_factor=1.0))
     return rows
 
 
+def _anchor_row():
+    """一个早于新股首行的老票，保证新股首行 > 全库最早交易日（不是左截断）。"""
+    return stock_row(code="600000.SH", trade_date="2025-12-01", close=10.0,
+                     low=9.0, high=12.0, volume=1_000_000,
+                     amount=10_000_000.0, adj_factor=1.0)
+
+
 def test_price_volume_magnitude_exempts_first_five_days(con):
-    # rn=3（上市第 3 日）的偏离行：豁免前应报 volume_unit_error
-    rows = _new_listing_rows(6, bad_at=3)
-    insert_rows(con, rows)
+    # rn=3（上市第 3 日）的偏离行：有更早的老票，说明是新股 -> 豁免
+    insert_rows(con, [_anchor_row(), *_new_listing_rows(6, bad_at=3)])
     res = price_volume.run(con, Context())
     kinds = {f.kind for f in res.findings}
     assert "volume_unit_error" not in kinds
@@ -135,7 +137,16 @@ def test_price_volume_magnitude_exempts_first_five_days(con):
 
 def test_price_volume_magnitude_flags_after_five_days(con):
     # rn=6 同样偏离 -> 不再豁免，必须报错
-    rows = _new_listing_rows(6, bad_at=6)
+    insert_rows(con, [_anchor_row(), *_new_listing_rows(6, bad_at=6)])
+    res = price_volume.run(con, Context())
+    kinds = {f.kind for f in res.findings}
+    assert "volume_unit_error" in kinds
+    assert res.metrics["magnitude_exempt_new_listing"] == 0
+
+
+def test_price_volume_left_truncated_code_not_exempt(con):
+    # 首行即全库最早交易日 = 数据窗口左截断，不是新股：rn=3 的偏离必须报错
+    rows = _new_listing_rows(6, bad_at=3, code="600000.SH")
     insert_rows(con, rows)
     res = price_volume.run(con, Context())
     kinds = {f.kind for f in res.findings}
@@ -145,7 +156,8 @@ def test_price_volume_magnitude_flags_after_five_days(con):
 
 def test_price_volume_outside_range_not_exempt_for_new_listing(con):
     # 新股豁免只针对量级；vwap 落在当日 [low,high] 之外仍要报
-    insert_rows(con, [stock_row(code="301487.SZ", trade_date="2026-01-01", close=10.0,
+    insert_rows(con, [_anchor_row(),
+                      stock_row(code="301487.SZ", trade_date="2026-01-01", close=10.0,
                                 low=9.0, high=10.1, volume=10_000,
                                 amount=10_000_000.0, adj_factor=1.0)])
     res = price_volume.run(con, Context())

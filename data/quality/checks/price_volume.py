@@ -9,9 +9,13 @@ canonical 库的 close 是前复权价，amount 是元、volume 是股，因此�
 - 均价相对不复权收盘价偏离超过 50% → ERROR（典型 100 倍/手→股 单位错误）
 停牌行跳过；adj_factor 缺失的行无法还原不复权价，跳过并计数。
 
-新股豁免：上市首 5 个交易日（按 code 在 stock_daily 中的交易日序号
-``ROW_NUMBER() <= 5``）无涨跌幅限制、换手极宽，amount/volume 与不复权收盘天然
-偏离 >50%，数据本身无误，故只对量级检查豁免（豁免行数记入 metrics/notes）。
+新股豁免：上市首 5 个交易日（``ROW_NUMBER() <= 5``）无涨跌幅限制、换手极宽，
+amount/volume 与不复权收盘天然偏离 >50%，数据本身无误，故只对量级检查豁免
+（豁免行数记入 metrics/notes）。
+
+但库内最早交易日那批 code 只是**数据窗口左截断**，不是新股：其首行即窗口首日，
+前 5 日应照常检查。故豁免条件为 ``rn <= 5 AND 该 code 首行日期 > 全库最早交易日``；
+只有真正 IPO 的代码才享受豁免（canonical 实测 4 行 vs 左截断 19,580 行）。
 ``vwap_outside_daily_range`` 比的是当日 [low, high]，新股同样成立，不豁免。
 """
 from __future__ import annotations
@@ -35,11 +39,20 @@ def run(con, ctx: Context) -> CheckResult:
     raw_close = "(close/adj_factor)"
     raw_low = "(low/adj_factor)"
     raw_high = "(high/adj_factor)"
-    # 上市首 5 个交易日序号（按 code 在库内交易日排序）。仅用于量级检查豁免。
-    ranked = ("WITH ranked AS (SELECT *, "
-              "ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date) AS rn "
-              "FROM stock_daily) ")
-    mag_cond = f"ABS({vwap}/{raw_close} - 1) > 0.5"
+    # 上市首 5 个交易日序号（按 code 在库内交易日排序）+ 每个 code 的首行日期 +
+    # 全库最早交易日。仅用于量级检查豁免：首行即全库最早交易日的 code 是数据窗口
+    # 左截断，不是新股，不豁免。
+    ranked = (
+        "WITH firsts AS (SELECT code, MIN(trade_date) AS fd FROM stock_daily "
+        "GROUP BY code), "
+        "bounds AS (SELECT MIN(trade_date) AS gmin FROM stock_daily), "
+        "ranked AS (SELECT d.*, "
+        "ROW_NUMBER() OVER (PARTITION BY d.code ORDER BY d.trade_date) AS rn "
+        "FROM stock_daily d) "
+    )
+    joined = ("FROM ranked r JOIN firsts f ON r.code = f.code "
+              "CROSS JOIN bounds b ")
+    new_listing = "r.rn <= 5 AND f.fd > b.gmin"
 
     outside = con.execute(
         f"SELECT code, trade_date, volume, amount, close, low, high, adj_factor, "
@@ -48,16 +61,25 @@ def run(con, ctx: Context) -> CheckResult:
         f"AND ({vwap} < {raw_low}*0.95 OR {vwap} > {raw_high}*1.05) "
         f"ORDER BY ABS({vwap}/{raw_close} - 1) DESC", args
     ).fetchall()
+    # 量级检查在 joined 视图上做，列一律 r. 前缀（r.code 与 f.code 同名）。
+    rvwap = "(r.amount/r.volume)"
+    rraw_close = "(r.close/r.adj_factor)"
+    rmag_cond = f"ABS({rvwap}/{rraw_close} - 1) > 0.5"
+    rbase = (
+        "r.volume IS NOT NULL AND TRIM(CAST(r.volume AS TEXT)) <> '' "
+        "AND r.volume > 0 AND r.amount > 0 AND r.close > 0 AND r.adj_factor > 0 "
+        "AND r.low > 0 AND r.high > 0"
+    )
     magnitude = con.execute(
-        f"{ranked}SELECT code, trade_date, volume, amount, close, adj_factor, "
-        f"{vwap} AS vwap, {raw_close} AS raw_close, rn "
-        f"FROM ranked{where}{extra}{_BASE} "
-        f"AND {mag_cond} AND rn > 5 "
-        f"ORDER BY ABS({vwap}/{raw_close} - 1) DESC", args
+        f"{ranked}SELECT r.code, r.trade_date, r.volume, r.amount, r.close, "
+        f"r.adj_factor, {rvwap} AS vwap, {rraw_close} AS raw_close, r.rn "
+        f"{joined}{where}{extra}{rbase} "
+        f"AND {rmag_cond} AND NOT ({new_listing}) "
+        f"ORDER BY ABS({rvwap}/{rraw_close} - 1) DESC", args
     ).fetchall()
     exempted = con.execute(
-        f"{ranked}SELECT COUNT(*) FROM ranked{where}{extra}{_BASE} "
-        f"AND {mag_cond} AND rn <= 5", args
+        f"{ranked}SELECT COUNT(*) {joined}{where}{extra}{rbase} "
+        f"AND {rmag_cond} AND {new_listing}", args
     ).fetchone()[0]
     checked = con.execute(
         f"SELECT COUNT(*) FROM stock_daily{where}{extra}{_BASE}", args
