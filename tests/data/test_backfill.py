@@ -11,12 +11,12 @@ from data.pipeline.landing import Landing, connect, ensure_schema
 
 # ---------------------------------------------------------------- build_rows 口径
 def _raw(d, close, preclose, tradestatus="1", is_st="0", high=None, low=None,
-         open_=None, pct="1.0"):
+         open_=None, pct="1.0", volume="1000", code="sh.600000"):
     high = close if high is None else high
     low = close if low is None else low
     open_ = close if open_ is None else open_
-    return [d, "sh.600000", str(open_), str(high), str(low), str(close),
-            str(preclose), "1000", "1500", "0.5", str(pct), tradestatus, is_st]
+    return [d, code, str(open_), str(high), str(low), str(close),
+            str(preclose), str(volume), "1500", "0.5", str(pct), tradestatus, is_st]
 
 
 def test_build_rows_basic_mapping():
@@ -38,9 +38,89 @@ def test_build_rows_basic_mapping():
 
 
 def test_build_rows_skips_suspended():
-    raw = [_raw("2024-01-02", 5.9, 5.9, tradestatus="0")]
+    # 真停牌：tradestatus=0 且 volume 空/0 -> 丢弃
+    raw = [
+        _raw("2024-01-02", 5.9, 5.9, tradestatus="0", volume=""),
+        _raw("2024-01-03", 5.9, 5.9, tradestatus="0", volume="0"),
+    ]
     df = B.build_rows("600000.SH", raw, [])
     assert df.empty
+
+
+def test_build_rows_keeps_tradestatus0_with_volume():
+    # 回归 item 83：tradestatus=0 但 volume>0 是真成交，必须保留
+    raw = [_raw("2024-01-02", 5.9, 5.8, tradestatus="0", volume="1000", pct="1.7241")]
+    df = B.build_rows("600000.SH", raw, [])
+    assert len(df) == 1
+    assert df.iloc[0]["volume"] == pytest.approx(1000.0)
+    assert df.iloc[0]["pct_chg"] == pytest.approx(1.7241)
+
+
+def test_is_suspended_only_when_no_volume():
+    assert B.is_suspended(_raw("2024-06-13", 1.79, 1.64, tradestatus="0", volume="")) is True
+    assert B.is_suspended(_raw("2024-06-13", 1.79, 1.64, tradestatus="0", volume="0")) is True
+    assert B.is_suspended(
+        _raw("2024-06-13", 1.79, 1.64, tradestatus="0", volume="2621826")) is False
+    # tradestatus=1 永不判停牌（即便 volume 为 0，交给上层质量检查）
+    assert B.is_suspended(_raw("2024-06-13", 1.79, 1.64, tradestatus="1", volume="0")) is False
+
+
+# 2024-06-13 实测：15 只 tradestatus=0，其中 11 只真停牌（volume 空/0）、4 只有成交。
+# - 4 只成交行：OHLC / volume / pctChg 取自 item 76 补丁的备份 JSON（Baostock adjustflag=2）。
+# - 11 只停牌行：取自 canonical 该日的内部缺口清单（这 11 只在 2024-06-13 无行，
+#   且前后邻居跨月停牌）；原始响应未落盘，volume 空串按停牌行实测形态构造。
+_20240613_SUSPENDED = (
+    "000040.SZ", "000413.SZ", "000976.SZ", "002308.SZ", "002433.SZ", "300282.SZ",
+    "300630.SZ", "300742.SZ", "300799.SZ", "600589.SH", "600671.SH",
+)
+_20240613_TRADED = {
+    # code: (open, high, low, close, preclose, volume, pct)
+    "002087.SZ": (0.17, 0.18, 0.16, 0.16, 0.17, "20061549", "-5.8824"),
+    "600647.SH": (1.63, 1.80, 1.63, 1.79, 1.64, "2621826", "9.1463"),
+    "600766.SH": (0.37, 0.39, 0.36, 0.36, 0.40, "8069162", "-10.0000"),
+    "603133.SH": (0.30, 0.31, 0.29, 0.30, 0.30, "6181300", "0.0000"),
+}
+
+
+def test_build_rows_20240613_suspension_split():
+    """item 83 回归：2024-06-13 的 15 只 tradestatus=0，11 只真停牌丢弃、4 只有成交保留。"""
+    assert len(_20240613_SUSPENDED) + len(_20240613_TRADED) == 15
+
+    def bs_code(code: str) -> str:
+        return ("sz." if code.endswith(".SZ") else "sh.") + code[:6]
+
+    got = []
+    for code in _20240613_SUSPENDED:
+        row = _raw("2024-06-13", 5.0, 5.0, tradestatus="0", volume="", code=bs_code(code))
+        if len(B.build_rows(code, [row], [])):
+            got.append(code)
+    for code, (o, h, low, c, pre, vol, pct) in _20240613_TRADED.items():
+        row = _raw("2024-06-13", c, pre, tradestatus="0", volume=vol, pct=pct,
+                   high=h, low=low, open_=o, code=bs_code(code))
+        df = B.build_rows(code, [row], [])
+        assert len(df) == 1, code
+        got.append(code)
+        r = df.iloc[0]
+        assert r["code"] == code
+        assert r["trade_date"] == "2024-06-13"
+        assert r["close"] == pytest.approx(c)
+        assert r["volume"] == pytest.approx(float(vol))
+        assert r["pct_chg"] == pytest.approx(float(pct))
+        assert r["as_of"] == "2024-06-13 15:30:00"
+
+    assert sorted(got) == sorted(_20240613_TRADED)
+    assert len(got) == 4
+
+    # 涨停/跌停标记：600647 收盘 1.79、涨停价 1.64×1.1=1.804（两位 1.80），
+    # 收盘/最高都在 0.011 容差内 -> 涨停；600766 收盘 0.36 = 最低，跌停成立。
+    up = B.build_rows("600647.SH", [_raw("2024-06-13", 1.79, 1.64, tradestatus="0",
+                                         volume="2621826", pct="9.1463",
+                                         high=1.80, low=1.63, open_=1.63)], [])
+    assert up.iloc[0]["is_limit_up"] == 1
+    down = B.build_rows("600766.SH", [_raw("2024-06-13", 0.36, 0.40, tradestatus="0",
+                                           volume="8069162", pct="-10.0",
+                                           high=0.39, low=0.36, open_=0.37)], [])
+    assert down.iloc[0]["is_limit_down"] == 1
 
 
 def test_build_rows_preclose_fallback_to_prev_close():
